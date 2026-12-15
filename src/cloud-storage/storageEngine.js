@@ -68,6 +68,7 @@ class PatientPortalStorageEngine {
       return out;
     };
 
+    const allowedPriceVisibility = ['show', 'hidden', 'after-exam', 'contact'];
     const services = Array.isArray(src.services) ? src.services.map((s, i) => ({
       id: s.id || `svc_${i}`,
       name: s.name || s.title || '',
@@ -75,7 +76,8 @@ class PatientPortalStorageEngine {
       description: s.description || '',
       price: s.price ?? '',
       duration: s.duration ?? '',
-      icon: s.iconName || s.icon || '',
+      icon: typeof (s.iconName || s.icon) === 'string' ? (s.iconName || s.icon) : '',
+      priceVisibility: allowedPriceVisibility.includes(s.priceVisibility) ? s.priceVisibility : 'show',
       enabled: s.enabled !== false,
     })) : defaults.services;
 
@@ -100,6 +102,8 @@ class PatientPortalStorageEngine {
     return {
       ...defaults,
       ...src,
+      themeId: typeof src.themeId === 'string' ? src.themeId : 'emerald-white',
+      pricesVisible: src.pricesVisible !== false,
       hero: {
         ...defaults.hero,
         enabled: src.heroEnabled ?? hero.enabled ?? defaults.hero.enabled ?? true,
@@ -206,8 +210,21 @@ class PatientPortalStorageEngine {
         throw new Error(`Clinic not found: ${clinicSlugOrId}`);
       }
 
+      // Admin-created clinics carry a numeric `id` field inside clinics/{id}; doctor
+      // queries with that exact value/type. Doctor-created clinics use the raw doc id.
+      let canonicalClinicId = clinicSummary.id;
+      try {
+        const clinicDoc = await clinicsApi.getById(clinicSummary.id);
+        if (clinicDoc && clinicDoc.id !== undefined && clinicDoc.id !== null && String(clinicDoc.id) !== '') {
+          canonicalClinicId = clinicDoc.id;
+        }
+      } catch (e) {
+        console.warn('Using public clinic id fallback:', e?.message || e);
+      }
+
       this.currentClinic = {
-        id: clinicSummary.id,
+        id: canonicalClinicId,
+        docId: String(clinicSummary.id),
         slug: clinicSummary.slug,
         name: clinicSummary.name
       };
@@ -287,6 +304,46 @@ class PatientPortalStorageEngine {
    */
   getCurrentClinic() {
     return this.currentClinic;
+  }
+
+  /** عرض السعر حسب إعدادات العيادة والخدمة */
+  getServicePriceDisplay(service) {
+    const globalVisible = (this.clinicConfig?.pricesVisible ?? true) !== false;
+    const mode = service?.priceVisibility || 'show';
+    if (!globalVisible || mode !== 'show') {
+      const label = mode === 'after-exam' ? 'يُحدد بعد الكشف' : mode === 'contact' ? 'تواصل لمعرفة السعر' : '';
+      return { show: false, label };
+    }
+    const hasPrice = service?.price !== '' && service?.price !== undefined && service?.price !== null;
+    return { show: hasPrice, label: hasPrice ? `${service.price} ج.م` : '' };
+  }
+
+  /**
+   * تحديث إحصائيات العيادة في clinics/{id} بشكل آمن (مرئي لحظياً للطبيب والأدمن)
+   */
+  async refreshClinicStats() {
+    if (!this.currentClinic) return;
+    const clinicId = this.currentClinic.id;
+    const docId = this.currentClinic.docId || String(clinicId);
+    try {
+      const [patients, appointments] = await Promise.all([
+        patientsApi.getByClinicId(clinicId).catch(() => []),
+        appointmentsApi.getByClinicId(clinicId).catch(() => [])
+      ]);
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const active = (appointments || []).filter((a) => a.status !== 'cancelled');
+      await mergeDocument(COLLECTIONS.CLINICS, docId, {
+        patients: (patients || []).length,
+        appointments: active.length,
+        todayAppointments: active.filter((a) => a.date === today).length,
+        pendingAppointments: active.filter((a) => a.status === 'pending').length,
+        lastPortalActivityAt: Date.now(),
+      });
+    } catch (e) {
+      // Non-blocking: stats update must never break booking or lead capture
+      console.warn('refreshClinicStats skipped:', e?.message || e);
+    }
   }
 
   /**
@@ -482,6 +539,8 @@ class PatientPortalStorageEngine {
     // Fire cross-tab sync event
     this.fireCrossTabEvent('patient:login', { patient, lead });
 
+    await this.refreshClinicStats();
+
     return { patient, lead };
   }
 
@@ -670,7 +729,9 @@ class PatientPortalStorageEngine {
       const service = (this.clinicConfig?.services || []).find(s => s.id === serviceId);
       if (service) {
         appointment.serviceName = service.name || service.title || '';
-        appointment.price = service.price ?? '';
+        const priceInfo = this.getServicePriceDisplay(service);
+        appointment.price = priceInfo.show ? (service.price ?? '') : '';
+        appointment.priceDisplay = priceInfo.label || '';
       }
     }
     if (doctorId) {
@@ -690,6 +751,8 @@ class PatientPortalStorageEngine {
         tags: [...new Set([...(leads[0].tags || []), 'booked'])]
       });
     }
+
+    await this.refreshClinicStats();
 
     this.fireCrossTabEvent('appointment:booked', { appointment });
 
@@ -719,6 +782,8 @@ class PatientPortalStorageEngine {
       cancelledAt: Date.now(),
       cancelledBy: 'patient'
     });
+
+    await this.refreshClinicStats();
 
     this.fireCrossTabEvent('appointment:cancelled', { appointmentId });
     return true;

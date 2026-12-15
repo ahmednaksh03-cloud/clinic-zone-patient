@@ -20,6 +20,7 @@ import {
   Hash,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
+import { applyPortalTheme, getPatientThemeOverride } from '../utils/portalTheme';
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_LABELS = { saturday: 'السبت', sunday: 'الأحد', monday: 'الاثنين', tuesday: 'الثلاثاء', wednesday: 'الأربعاء', thursday: 'الخميس', friday: 'الجمعة' };
@@ -83,7 +84,10 @@ export default function BookingPage({ clinicInfo }) {
     const load = async () => {
       try {
         const cfg = await storageEngine.getConfig();
-        if (mounted) setConfig(cfg || {});
+        if (mounted) {
+          setConfig(cfg || {});
+          applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+        }
       } catch (e) {
         console.error(e);
         if (mounted) setConfig({});
@@ -92,7 +96,11 @@ export default function BookingPage({ clinicInfo }) {
       }
     };
     load();
-    const unsub = storageEngine.onConfigChange((cfg) => mounted && setConfig(cfg || {}));
+    const unsub = storageEngine.onConfigChange((cfg) => {
+      if (!mounted) return;
+      setConfig(cfg || {});
+      applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+    });
     return () => { mounted = false; try { unsub?.(); } catch {} };
   }, []);
 
@@ -116,6 +124,7 @@ export default function BookingPage({ clinicInfo }) {
   const slotDuration = Number(config?.booking?.slotDuration || config?.bookingSlotDuration || 30) || 30;
   const maxAdvanceDays = Number(config?.booking?.advanceBookingDays || config?.bookingMaxAdvanceDays || 30) || 30;
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
+  const selectedPriceInfo = selectedServiceObj ? storageEngine.getServicePriceDisplay(selectedServiceObj) : null;
 
   const today = useMemo(() => {
     const d = new Date();
@@ -486,16 +495,23 @@ export default function BookingPage({ clinicInfo }) {
                   <h3 className="font-semibold mb-3 flex items-center gap-2"><Stethoscope className="w-4 h-4 text-primary-600" /> الخدمة (اختياري)</h3>
                   <select className="glass-input" value={selectedService} onChange={(e) => setSelectedService(e.target.value)}>
                     <option value="">حجز عام / كشف</option>
-                    {services.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name || s.title || 'خدمة'}{s.price ? ` - ${s.price} ج.م` : ''}</option>
-                    ))}
+                    {services.map((s) => {
+                      const priceInfo = storageEngine.getServicePriceDisplay(s);
+                      return (
+                        <option key={s.id} value={s.id}>{s.name || s.title || 'خدمة'}{priceInfo.label ? ` - ${priceInfo.label}` : ''}</option>
+                      );
+                    })}
                   </select>
                   {selectedServiceObj && (
                     <div className="mt-3 text-sm text-gray-600 dark:text-gray-300 space-y-1">
                       {selectedServiceObj.description && <p>{selectedServiceObj.description}</p>}
                       <div className="flex flex-wrap gap-2 text-xs">
                         {selectedServiceObj.duration && <span className="px-2 py-1 rounded bg-gray-100 dark:bg-gray-800">المدة: {selectedServiceObj.duration} دقيقة</span>}
-                        {selectedServiceObj.price !== '' && selectedServiceObj.price !== undefined && <span className="px-2 py-1 rounded bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300">السعر: {selectedServiceObj.price} ج.م</span>}
+                        {selectedPriceInfo?.label && (
+                          <span className="px-2 py-1 rounded bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300">
+                            {`السعر: ${selectedPriceInfo.label}`}
+                          </span>
+                        )}
                       </div>
                     </div>
                   )}
@@ -547,7 +563,7 @@ export default function BookingPage({ clinicInfo }) {
                   <p><span className="text-gray-500">التاريخ:</span> {fmtDateAr(selectedDate)}</p>
                   <p><span className="text-gray-500">الوقت:</span> {fmtTimeAr(selectedTime)}</p>
                   <p><span className="text-gray-500">الخدمة:</span> {selectedServiceObj ? (selectedServiceObj.name || selectedServiceObj.title) : 'حجز عام / كشف'}</p>
-                  {selectedServiceObj?.price !== '' && selectedServiceObj?.price !== undefined && <p><span className="text-gray-500">السعر:</span> {selectedServiceObj.price} ج.م</p>}
+                  {selectedPriceInfo?.label && <p><span className="text-gray-500">السعر:</span> {selectedPriceInfo.label}</p>}
                 </div>
               </div>
 

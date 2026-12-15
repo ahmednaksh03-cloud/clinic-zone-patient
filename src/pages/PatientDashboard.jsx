@@ -20,6 +20,7 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
+import { applyPortalTheme, getPatientThemeOverride } from '../utils/portalTheme';
 
 const TABS = [
   { id: 'appointments', label: 'مواعيدي', icon: Calendar },
@@ -106,6 +107,10 @@ export default function PatientDashboard({ clinicInfo }) {
     };
     init();
 
+    const applyTheme = (cfg) => applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+    applyTheme(storageEngine.getConfig());
+    const unsubTheme = storageEngine.onConfigChange(applyTheme);
+
     // listeners (safe if no session; engine returns noop)
     const unsubA = storageEngine.onPatientAppointmentsChange ? storageEngine.onPatientAppointmentsChange((list) => mounted && setAppointments(Array.isArray(list) ? list : [])) : () => {};
     const unsubR = storageEngine.onPatientMedicalRecordsChange ? storageEngine.onPatientMedicalRecordsChange((list) => mounted && setRecords(Array.isArray(list) ? list : [])) : () => {};
@@ -122,6 +127,7 @@ export default function PatientDashboard({ clinicInfo }) {
       try { unsubR?.(); } catch {}
       try { unsubP?.(); } catch {}
       try { unsubS?.(); } catch {}
+      try { unsubTheme?.(); } catch {}
     };
   }, [clinicInfo?.slug]);
 

@@ -392,3 +392,146 @@ html[dir="rtl"] * {
     width: 100% !important;
   }
 }
+/* ===== Multi-Theme Patient Portal ===== */
+:root,
+html[data-theme="emerald-white"] {
+  --portal-bg: #f4fbf7;
+  --portal-surface: #ffffff;
+  --portal-text: #123a2d;
+  --portal-muted: #5b7a6f;
+  --portal-primary: #059669;
+  --portal-primaryDark: #047857;
+  --portal-contrast: #ffffff;
+  --portal-soft: #d1fae5;
+  --portal-border: #c9eadb;
+  --portal-accent: #10b981;
+}
+html[data-theme="sky-blue"] {
+  --portal-bg: #f2f8ff;
+  --portal-surface: #ffffff;
+  --portal-text: #102a43;
+  --portal-muted: #5b7489;
+  --portal-primary: #0284c7;
+  --portal-primaryDark: #0369a1;
+  --portal-contrast: #ffffff;
+  --portal-soft: #e0f2fe;
+  --portal-border: #cfe6f7;
+  --portal-accent: #0ea5e9;
+}
+html[data-theme="mint-sage"] {
+  --portal-bg: #f4f7f2;
+  --portal-surface: #ffffff;
+  --portal-text: #294034;
+  --portal-muted: #6b7f72;
+  --portal-primary: #5b8c6e;
+  --portal-primaryDark: #46765a;
+  --portal-contrast: #ffffff;
+  --portal-soft: #e7f2e9;
+  --portal-border: #d8e5da;
+  --portal-accent: #7ba98b;
+}
+html[data-theme="navy-gold"] {
+  --portal-bg: #0b1b33;
+  --portal-surface: #12294a;
+  --portal-text: #f6e7b4;
+  --portal-muted: #c7d2e3;
+  --portal-primary: #d4af37;
+  --portal-primaryDark: #b8912b;
+  --portal-contrast: #0b1b33;
+  --portal-soft: #203b63;
+  --portal-border: #3d5b85;
+  --portal-accent: #f1c75b;
+}
+html[data-theme="dark-emerald"] {
+  --portal-bg: #0b1410;
+  --portal-surface: #12211a;
+  --portal-text: #e6f5ec;
+  --portal-muted: #9db8aa;
+  --portal-primary: #34d399;
+  --portal-primaryDark: #10b981;
+  --portal-contrast: #06110c;
+  --portal-soft: #18352a;
+  --portal-border: #24503e;
+  --portal-accent: #6ee7b7;
+}
+
+html[data-theme] body {
+  background-color: var(--portal-bg) !important;
+  color: var(--portal-text) !important;
+}
+
+html[data-theme] .card-surface,
+html[data-theme] .card-light,
+html[data-theme] [class*="bg-gray-50"],
+html[data-theme] [class*="bg-gray-900"],
+html[data-theme] [class*="bg-gray-800"],
+html[data-theme] [class*="bg-white"] {
+  background-color: var(--portal-surface) !important;
+  color: var(--portal-text) !important;
+  border-color: var(--portal-border) !important;
+}
+
+html[data-theme] .card-surface {
+  border: 1px solid var(--portal-border) !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme] .glass-input,
+html[data-theme] input.glass-input,
+html[data-theme] textarea.glass-input,
+html[data-theme] select.glass-input {
+  background-color: var(--portal-surface) !important;
+  color: var(--portal-text) !important;
+  border-color: var(--portal-border) !important;
+}
+
+html[data-theme] [class*="text-gray-900"],
+html[data-theme] [class*="text-gray-800"],
+html[data-theme] [class*="text-gray-700"],
+html[data-theme] .dark\:text-white {
+  color: var(--portal-text) !important;
+}
+
+html[data-theme] [class*="text-gray-600"],
+html[data-theme] [class*="text-gray-500"],
+html[data-theme] [class*="text-gray-400"] {
+  color: var(--portal-muted) !important;
+}
+
+html[data-theme] [class*="text-primary-"],
+html[data-theme] .dark\:text-primary-400,
+html[data-theme] .dark\:text-primary-300 {
+  color: var(--portal-primary) !important;
+}
+
+html[data-theme] [class*="bg-primary-50"],
+html[data-theme] .dark\:bg-primary-900\/10,
+html[data-theme] .dark\:bg-primary-900\/20,
+html[data-theme] .dark\:bg-primary-900\/30 {
+  background-color: var(--portal-soft) !important;
+}
+
+html[data-theme] [class*="bg-primary-600"],
+html[data-theme] [class*="bg-primary-500"] {
+  background-color: var(--portal-primary) !important;
+  color: var(--portal-contrast) !important;
+}
+
+html[data-theme] [class*="border-gray-"] {
+  border-color: var(--portal-border) !important;
+}
+html[data-theme] [class*="border-primary-"] {
+  border-color: var(--portal-primary) !important;
+}
+
+html[data-theme] .btn-primary {
+  background: linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark)) !important;
+  color: var(--portal-contrast) !important;
+  border-color: var(--portal-primary) !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+html[data-theme] .btn-secondary {
+  background: var(--portal-surface) !important;
+  color: var(--portal-primary) !important;
+  border-color: var(--portal-border) !important;
+}

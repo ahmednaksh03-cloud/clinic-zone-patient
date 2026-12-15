@@ -3,6 +3,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
 import { storageEngine } from '../cloud-storage/storageEngine';
 import {
+  applyPortalTheme,
+  getPatientThemeOverride,
+  setPatientThemeOverride,
+  normalizePortalThemeId,
+  PORTAL_THEMES,
+} from '../utils/portalTheme';
+import {
   Calendar,
   User,
   Star,
@@ -23,6 +30,7 @@ import {
   MessageCircle,
   ExternalLink,
   ChevronDown,
+  Palette,
 } from 'lucide-react';
 
 const DAY_LABELS = {
@@ -35,8 +43,40 @@ const DAY_LABELS = {
   friday: 'الجمعة',
 };
 
+const PORTAL_DAY_KEYS = ['saturday', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
+const JS_DAY_TO_KEY = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
 function safeText(v, fallback = '') {
   return typeof v === 'string' ? v : fallback;
+}
+
+function toMinutes(value) {
+  const [h, m] = String(value || '').split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  return h * 60 + m;
+}
+
+function isDayClosed(day) {
+  return day?.closed === true || day?.enabled === false;
+}
+
+function isTimeWithinHours(day, date = new Date()) {
+  if (!day || isDayClosed(day)) return false;
+  const from = toMinutes(day.from || day.open);
+  const to = toMinutes(day.to || day.close);
+  if (from === null || to === null || to <= from) return false;
+  const nowMinutes = date.getHours() * 60 + date.getMinutes();
+  return nowMinutes >= from && nowMinutes < to;
+}
+
+function formatPortalTime12(value) {
+  const minutes = toMinutes(value);
+  if (minutes === null) return '--:--';
+  const h24 = Math.floor(minutes / 60);
+  const mm = String(minutes % 60).padStart(2, '0');
+  const period = h24 >= 12 ? 'مساءً' : 'صباحاً';
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${mm} ${period}`;
 }
 
 function normalizeServices(config) {
@@ -60,6 +100,8 @@ export default function PatientPortal({ clinicInfo }) {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState('');
+  const [themeId, setThemeId] = useState(() => getPatientThemeOverride() || 'emerald-white');
+  const [now, setNow] = useState(() => new Date());
   const sectionRefs = {
     hero: useRef(null),
     doctor: useRef(null),
@@ -67,6 +109,26 @@ export default function PatientPortal({ clinicInfo }) {
     gallery: useRef(null),
     schedule: useRef(null),
     contact: useRef(null),
+  };
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const applyThemeFromConfig = (cfg) => {
+    const requested = getPatientThemeOverride() || cfg?.themeId || 'emerald-white';
+    setThemeId(normalizePortalThemeId(requested));
+    applyPortalTheme(requested);
+  };
+
+  const cycleTheme = () => {
+    const keys = Object.keys(PORTAL_THEMES);
+    const current = normalizePortalThemeId(themeId);
+    const next = keys[(keys.indexOf(current) + 1) % keys.length];
+    setPatientThemeOverride(next);
+    setThemeId(next);
+    applyPortalTheme(next);
   };
 
   useEffect(() => {
@@ -83,7 +145,10 @@ export default function PatientPortal({ clinicInfo }) {
     const load = async () => {
       try {
         const portalConfig = await storageEngine.getConfig();
-        if (mounted) setConfig(portalConfig || {});
+        if (mounted) {
+          setConfig(portalConfig || {});
+          applyThemeFromConfig(portalConfig);
+        }
       } catch (e) {
         console.error('Failed to load portal config:', e);
         if (mounted) setConfig({});
@@ -103,7 +168,10 @@ export default function PatientPortal({ clinicInfo }) {
 
     load();
     const unsub = storageEngine.onConfigChange((next) => {
-      if (mounted) setConfig(next || {});
+      if (mounted) {
+        setConfig(next || {});
+        applyThemeFromConfig(next);
+      }
     });
 
     return () => {
@@ -130,6 +198,9 @@ export default function PatientPortal({ clinicInfo }) {
   const address = contact.address || clinicInfo?.address || '';
   const mapUrl = contact.mapUrl || clinicInfo?.mapUrl || '';
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
+  const currentDayKey = JS_DAY_TO_KEY[now.getDay()];
+  const openNow = isTimeWithinHours(workingHours?.[currentDayKey], now);
+  const consultationDuration = Number(config?.booking?.slotDuration || config?.bookingSlotDuration || 30) || 30;
 
   const scrollTo = (key) => {
     const el = sectionRefs[key]?.current;
@@ -177,6 +248,14 @@ export default function PatientPortal({ clinicInfo }) {
           <div className="flex items-center gap-2">
             <button onClick={() => setDarkMode(v => !v)} className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="تبديل الوضع">
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={cycleTheme}
+              className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+              title={`ثيم البوابة: ${PORTAL_THEMES[themeId]?.name || 'الطبي النقي'} — اضغط للتبديل السريع`}
+              aria-label="تبديل ثيم البوابة"
+            >
+              <Palette className="w-4 h-4" />
             </button>
             <Link to={`/clinic/${clinicInfo.slug}/dashboard`} className="hidden sm:inline-flex btn-secondary px-3 py-2 text-sm">
               ملفي الطبي
@@ -320,7 +399,7 @@ export default function PatientPortal({ clinicInfo }) {
         <div className="flex items-end justify-between gap-4 mb-6">
           <div>
             <p className="text-sm text-primary-600 dark:text-primary-400 font-semibold mb-1">خدمات العيادة</p>
-            <h3 className="text-2xl md:text-3xl font-bold">الخدمات الطبية والأسعار</h3>
+            <h3 className="text-2xl md:text-3xl font-bold">${config?.pricesVisible !== false ? 'الخدمات الطبية والأسعار' : 'الخدمات الطبية'}</h3>
             <p className="text-gray-600 dark:text-gray-400 mt-2">اختر الخدمة المناسبة واحجز موعدك مباشرة.</p>
           </div>
         </div>
@@ -331,14 +410,22 @@ export default function PatientPortal({ clinicInfo }) {
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {services.map((service, idx) => {
               const name = service.name || service.title || `خدمة ${idx + 1}`;
+              const priceInfo = storageEngine.getServicePriceDisplay(service);
               return (
                 <motion.div key={service.id || idx} initial={{ opacity: 0, y: 10 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} className="card-surface p-5 flex flex-col">
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div className="w-11 h-11 rounded-xl bg-primary-50 dark:bg-primary-900/20 text-primary-600 flex items-center justify-center">
                       <Sparkles className="w-5 h-5" />
                     </div>
-                    {service.price !== '' && service.price !== undefined && (
-                      <span className="text-sm font-bold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/20 px-2.5 py-1 rounded-lg">{service.price} ج.م</span>
+                    {priceInfo.label && (
+                      <span
+                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg ${priceInfo.show ? '' : 'border'}`}
+                        style={priceInfo.show
+                          ? { color: 'var(--portal-primary)', background: 'var(--portal-soft)' }
+                          : { color: 'var(--portal-muted)', borderColor: 'var(--portal-border)' }}
+                      >
+                        {priceInfo.label}
+                      </span>
                     )}
                   </div>
                   <h4 className="font-bold text-lg mb-2">{name}</h4>
@@ -384,30 +471,72 @@ export default function PatientPortal({ clinicInfo }) {
       {/* Schedule + Contact */}
       <section ref={sectionRefs.schedule} className="max-w-6xl mx-auto px-4 pb-12">
         <div className="grid lg:grid-cols-2 gap-6">
-          <div className="card-surface p-6">
-            <div className="flex items-center gap-2 mb-4">
-              <Clock className="w-5 h-5 text-primary-600" />
-              <h3 className="text-xl font-bold">مواعيد العمل</h3>
+          <div className="card-surface p-6" style={{ borderColor: 'var(--portal-border)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+              <div className="flex items-center gap-2">
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'var(--portal-soft)', color: 'var(--portal-primary)' }}>
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-bold">مواعيد عمل العيادة</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">جدولة الأسبوع محدثة من إعدادات العيادة</p>
+                </div>
+              </div>
+              <span
+                className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-semibold"
+                style={openNow
+                  ? { background: 'var(--portal-soft)', color: 'var(--portal-primary)' }
+                  : { background: '#fee2e2', color: '#b91c1c' }}
+              >
+                <span className="w-2 h-2 rounded-full" style={{ background: 'currentColor' }} />
+                {openNow ? 'مفتوح الآن' : 'مغلق حالياً'}
+              </span>
             </div>
-            <div className="space-y-2">
-              {Object.entries(DAY_LABELS).map(([key, label]) => {
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mt-5">
+              {PORTAL_DAY_KEYS.map((key) => {
                 const day = workingHours?.[key] || {};
-                const closed = day.closed === true || day.enabled === false;
-                const from = day.from || day.open || '--:--';
-                const to = day.to || day.close || '--:--';
+                const closed = isDayClosed(day);
+                const isToday = currentDayKey === key;
                 return (
-                  <div key={key} className="flex items-center justify-between gap-3 py-2 border-b last:border-b-0 border-gray-100 dark:border-gray-800 text-sm">
-                    <span className="font-medium text-gray-700 dark:text-gray-200">{label}</span>
+                  <div
+                    key={key}
+                    className={`relative rounded-xl p-3 text-center border transition-all ${isToday ? 'shadow-md ring-2' : ''}`}
+                    style={{
+                      background: isToday ? 'var(--portal-soft)' : 'var(--portal-surface)',
+                      borderColor: isToday ? 'var(--portal-primary)' : 'var(--portal-border)',
+                      ...(isToday ? { '--tw-ring-color': 'var(--portal-primary)' } : {}),
+                    }}
+                  >
+                    {isToday && (
+                      <span className="absolute -top-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded-full text-white" style={{ background: 'var(--portal-primary)' }}>
+                        اليوم
+                      </span>
+                    )}
+                    <p className="font-bold text-sm mb-2" style={{ color: 'var(--portal-text)' }}>{DAY_LABELS[key]}</p>
                     {closed ? (
-                      <span className="text-red-500 font-medium">مغلق</span>
+                      <p className="text-xs font-medium text-red-500">مغلق</p>
                     ) : (
-                      <span className="text-gray-600 dark:text-gray-300" dir="ltr">{from} - {to}</span>
+                      <p className="text-xs leading-6 font-medium" style={{ color: 'var(--portal-muted)' }} dir="rtl">
+                        {formatPortalTime12(day.from || day.open)}
+                        <br />
+                        إلى {formatPortalTime12(day.to || day.close)}
+                      </p>
                     )}
                   </div>
                 );
               })}
             </div>
-            <p className="mt-4 text-xs text-gray-500 dark:text-gray-400">* المواعيد المعروضة للحجز تعتمد على هذه الجدولة ومدة الكشف المحددة من العيادة.</p>
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl p-4" style={{ background: 'var(--portal-soft)', border: '1px solid var(--portal-border)' }}>
+              <div className="flex items-center gap-2 text-sm">
+                <Stethoscope className="w-4 h-4" style={{ color: 'var(--portal-primary)' }} />
+                <span className="font-semibold">مدة الكشف التقريبية: {consultationDuration} دقيقة</span>
+              </div>
+              <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>
+                تُعرض المواعيد بصيغة صباحاً / مساءً، وقد تتغير حسب ضغط العيادة.
+              </p>
+            </div>
           </div>
 
           <div ref={sectionRefs.contact} className="card-surface p-6">

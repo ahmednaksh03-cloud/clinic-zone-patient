@@ -7,6 +7,7 @@ import PatientDashboard from './pages/PatientDashboard';
 import ClinicNotFound from './components/ClinicNotFound';
 import LoadingScreen from './components/LoadingScreen';
 import { storageEngine } from './cloud-storage/storageEngine';
+import { applyPortalTheme, getPatientThemeOverride } from './utils/portalTheme';
 import './index.css';
 
 function ClinicRoutes() {
@@ -16,6 +17,7 @@ function ClinicRoutes() {
   const [clinicInfo, setClinicInfo] = useState(null);
 
   useEffect(() => {
+    let unsubConfig = () => {};
     const validateClinic = async () => {
       if (!slug) {
         setValidating(false);
@@ -29,6 +31,13 @@ function ClinicRoutes() {
         if (info) {
           setClinicInfo(info);
           setClinicValidated(true);
+          const cfg = storageEngine.getConfig();
+          applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+
+          // تطبيق تغييرات الثيم القادمة من إعدادات الطبيب فوراً (ما لم يختر المريض ثيماً يدوياً)
+          unsubConfig = storageEngine.onConfigChange((nextCfg) => {
+            if (!getPatientThemeOverride()) applyPortalTheme(nextCfg?.themeId || 'emerald-white');
+          });
         } else {
           setClinicValidated(false);
         }
@@ -41,6 +50,10 @@ function ClinicRoutes() {
     };
 
     validateClinic();
+
+    return () => {
+      try { unsubConfig?.(); } catch {}
+    };
   }, [slug]);
 
   if (validating) {
