@@ -7,7 +7,7 @@ import PatientDashboard from './pages/PatientDashboard';
 import ClinicNotFound from './components/ClinicNotFound';
 import LoadingScreen from './components/LoadingScreen';
 import { storageEngine } from './cloud-storage/storageEngine';
-import { applyPortalTheme, getPatientThemeOverride } from './utils/portalTheme';
+import { applyPortalTheme } from './utils/portalTheme';
 import './index.css';
 
 function ClinicRoutes() {
@@ -31,12 +31,15 @@ function ClinicRoutes() {
         if (info) {
           setClinicInfo(info);
           setClinicValidated(true);
+          if (info.name) {
+            document.title = `${info.name} | احجز موعدك`;
+          }
           const cfg = storageEngine.getConfig();
-          applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+          applyPortalTheme(cfg || {});
 
-          // تطبيق تغييرات الثيم القادمة من إعدادات الطبيب فوراً (ما لم يختر المريض ثيماً يدوياً)
+          // إعدادات الطبيب هي المصدر الافتراضي للثيم/الألوان/الخط
           unsubConfig = storageEngine.onConfigChange((nextCfg) => {
-            if (!getPatientThemeOverride()) applyPortalTheme(nextCfg?.themeId || 'emerald-white');
+            applyPortalTheme(nextCfg || {});
           });
         } else {
           setClinicValidated(false);
@@ -94,40 +97,9 @@ function NoClinicSelected() {
 }
 
 function App() {
-  const [darkMode, setDarkMode] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('darkMode');
-      if (saved !== null) return JSON.parse(saved);
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-    return false;
-  });
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    localStorage.setItem('darkMode', JSON.stringify(darkMode));
-  }, [darkMode]);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = (e) => {
-      const saved = localStorage.getItem('darkMode');
-      if (saved === null) {
-        setDarkMode(e.matches);
-      }
-    };
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
-  }, []);
-
   return (
     <Router>
-      <div className={`min-h-screen transition-colors duration-300 ${darkMode ? 'dark' : ''}`}>
+      <div className="min-h-screen transition-colors duration-300">
         <Routes>
           <Route path="/clinic/:slug/*" element={<ClinicRoutes />} />
           <Route path="*" element={<NoClinicSelected />} />

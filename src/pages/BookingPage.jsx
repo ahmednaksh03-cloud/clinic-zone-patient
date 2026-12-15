@@ -20,7 +20,7 @@ import {
   Hash,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
-import { applyPortalTheme, getPatientThemeOverride } from '../utils/portalTheme';
+import { applyPortalTheme } from '../utils/portalTheme';
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_LABELS = { saturday: 'السبت', sunday: 'الأحد', monday: 'الاثنين', tuesday: 'الثلاثاء', wednesday: 'الأربعاء', thursday: 'الخميس', friday: 'الجمعة' };
@@ -86,7 +86,7 @@ export default function BookingPage({ clinicInfo }) {
         const cfg = await storageEngine.getConfig();
         if (mounted) {
           setConfig(cfg || {});
-          applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+          applyPortalTheme(cfg || {});
         }
       } catch (e) {
         console.error(e);
@@ -99,7 +99,7 @@ export default function BookingPage({ clinicInfo }) {
     const unsub = storageEngine.onConfigChange((cfg) => {
       if (!mounted) return;
       setConfig(cfg || {});
-      applyPortalTheme(getPatientThemeOverride() || cfg?.themeId || 'emerald-white');
+      applyPortalTheme(cfg || {});
     });
     return () => { mounted = false; try { unsub?.(); } catch {} };
   }, []);

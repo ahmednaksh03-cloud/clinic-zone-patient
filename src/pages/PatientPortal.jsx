@@ -2,13 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
 import { storageEngine } from '../cloud-storage/storageEngine';
-import {
-  applyPortalTheme,
-  getPatientThemeOverride,
-  setPatientThemeOverride,
-  normalizePortalThemeId,
-  PORTAL_THEMES,
-} from '../utils/portalTheme';
+import { applyPortalTheme } from '../utils/portalTheme';
 import {
   Calendar,
   User,
@@ -17,12 +11,9 @@ import {
   Phone,
   Mail,
   Clock,
-  ArrowLeft,
   Shield,
   Menu,
   X,
-  Sun,
-  Moon,
   BadgeCheck,
   Stethoscope,
   Sparkles,
@@ -30,7 +21,14 @@ import {
   MessageCircle,
   ExternalLink,
   ChevronDown,
-  Palette,
+  Award,
+  Heart,
+  Activity,
+  MessageSquare,
+  History,
+  Zap,
+  ArrowUpLeft,
+  CheckCircle2,
 } from 'lucide-react';
 
 const DAY_LABELS = {
@@ -46,8 +44,33 @@ const DAY_LABELS = {
 const PORTAL_DAY_KEYS = ['saturday', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
 const JS_DAY_TO_KEY = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
-function safeText(v, fallback = '') {
-  return typeof v === 'string' ? v : fallback;
+const ICON_MAP = {
+  Stethoscope,
+  Sparkles,
+  Heart,
+  Activity,
+  Award,
+  Star,
+  User,
+  Zap,
+  MessageSquare,
+  History,
+  Clock,
+  Shield,
+};
+
+const SERVICE_CARD_ACCENTS = [
+  { top: 'var(--portal-primary)', tint: 'var(--portal-primarySoft, var(--portal-soft))', badgeText: 'var(--portal-primary)' },
+  { top: 'var(--portal-accent)', tint: 'var(--portal-accentSoft, var(--portal-soft))', badgeText: 'var(--portal-accent)' },
+  { top: '#0ea5e9', tint: 'rgba(14, 165, 233, 0.12)', badgeText: '#0284c7' },
+  { top: '#8b5cf6', tint: 'rgba(139, 92, 246, 0.12)', badgeText: '#7c3aed' },
+  { top: '#f59e0b', tint: 'rgba(245, 158, 11, 0.12)', badgeText: '#d97706' },
+  { top: '#ec4899', tint: 'rgba(236, 72, 153, 0.12)', badgeText: '#db2777' },
+];
+
+function resolveIcon(name, fallback = Stethoscope) {
+  if (typeof name === 'string' && ICON_MAP[name]) return ICON_MAP[name];
+  return fallback;
 }
 
 function toMinutes(value) {
@@ -87,7 +110,8 @@ function normalizeServices(config) {
 function normalizeGallery(config) {
   const fromHero = Array.isArray(config?.hero?.gallery) ? config.hero.gallery : [];
   const fromRoot = Array.isArray(config?.gallery) ? config.gallery : [];
-  return [...fromHero, ...fromRoot].filter(Boolean).slice(0, 12);
+  const merged = [...fromRoot, ...fromHero].filter(Boolean);
+  return Array.from(new Set(merged)).slice(0, 12);
 }
 
 export default function PatientPortal({ clinicInfo }) {
@@ -95,13 +119,10 @@ export default function PatientPortal({ clinicInfo }) {
   const [config, setConfig] = useState(null);
   const [reviews, setReviews] = useState([]);
   const [loadingReviews, setLoadingReviews] = useState(true);
-  const [darkMode, setDarkMode] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('darkMode') || 'false'); } catch { return false; }
-  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState('');
-  const [themeId, setThemeId] = useState(() => getPatientThemeOverride() || 'emerald-white');
   const [now, setNow] = useState(() => new Date());
+
   const sectionRefs = {
     hero: useRef(null),
     doctor: useRef(null),
@@ -116,28 +137,6 @@ export default function PatientPortal({ clinicInfo }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const applyThemeFromConfig = (cfg) => {
-    const requested = getPatientThemeOverride() || cfg?.themeId || 'emerald-white';
-    setThemeId(normalizePortalThemeId(requested));
-    applyPortalTheme(requested);
-  };
-
-  const cycleTheme = () => {
-    const keys = Object.keys(PORTAL_THEMES);
-    const current = normalizePortalThemeId(themeId);
-    const next = keys[(keys.indexOf(current) + 1) % keys.length];
-    setPatientThemeOverride(next);
-    setThemeId(next);
-    applyPortalTheme(next);
-  };
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) root.classList.add('dark');
-    else root.classList.remove('dark');
-    localStorage.setItem('darkMode', JSON.stringify(darkMode));
-  }, [darkMode]);
-
   useEffect(() => {
     let mounted = true;
     if (!clinicInfo) return;
@@ -147,7 +146,7 @@ export default function PatientPortal({ clinicInfo }) {
         const portalConfig = await storageEngine.getConfig();
         if (mounted) {
           setConfig(portalConfig || {});
-          applyThemeFromConfig(portalConfig);
+          applyPortalTheme(portalConfig || {});
         }
       } catch (e) {
         console.error('Failed to load portal config:', e);
@@ -170,7 +169,7 @@ export default function PatientPortal({ clinicInfo }) {
     const unsub = storageEngine.onConfigChange((next) => {
       if (mounted) {
         setConfig(next || {});
-        applyThemeFromConfig(next);
+        applyPortalTheme(next || {});
       }
     });
 
@@ -182,11 +181,11 @@ export default function PatientPortal({ clinicInfo }) {
 
   const clinicName = config?.clinicName || clinicInfo?.name || 'العيادة';
   const doctorName = config?.doctorName || config?.hero?.doctorName || clinicInfo?.doctorName || '';
-  const specialty = config?.specialty || config?.hero?.specialty || clinicInfo?.specialty || 'رعاية طبية متكاملة';
+  const specialty = config?.specialty || config?.hero?.specialty || clinicInfo?.specialty || 'رعاية طبية متخصصة';
   const coverImage = config?.heroBackgroundImage || config?.hero?.backgroundImage || clinicInfo?.bannerUrl || '';
   const doctorImage = config?.doctorImage || config?.hero?.doctorImage || '';
-  const logo = config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '';
-  const doctorBio = config?.doctorBio || config?.hero?.doctorBio || config?.hero?.subtitle || '';
+  const logo = config?.logoUrl || config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '';
+  const doctorBio = config?.doctorBio || config?.hero?.doctorBio || '';
   const doctorQualifications = config?.doctorQualifications || config?.hero?.doctorQualifications || '';
   const services = useMemo(() => normalizeServices(config), [config]);
   const gallery = useMemo(() => normalizeGallery(config), [config]);
@@ -197,10 +196,48 @@ export default function PatientPortal({ clinicInfo }) {
   const email = contact.email || clinicInfo?.email || '';
   const address = contact.address || clinicInfo?.address || '';
   const mapUrl = contact.mapUrl || clinicInfo?.mapUrl || '';
+  const facebookUrl = contact.facebook || config?.contactFacebookUrl || '';
+  const instagramUrl = contact.instagram || config?.contactInstagramUrl || '';
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
+  const servicesVisible = (config?.features?.showServices ?? config?.servicesEnabled ?? true) !== false;
+  const reviewsVisible = (config?.features?.showReviews ?? config?.featuresReviews ?? true) !== false;
+  const workingHoursVisible = (config?.workingHoursEnabled ?? true) !== false;
   const currentDayKey = JS_DAY_TO_KEY[now.getDay()];
-  const openNow = isTimeWithinHours(workingHours?.[currentDayKey], now);
+  const todayHours = workingHours?.[currentDayKey] || {};
+  const todayClosed = isDayClosed(todayHours);
+  const openNow = isTimeWithinHours(todayHours, now);
   const consultationDuration = Number(config?.booking?.slotDuration || config?.bookingSlotDuration || 30) || 30;
+
+  // Image customization settings
+  const imgCfg = config?.imageSettings || {};
+  const logoSizePx = imgCfg.logoSize === 'sm' ? 38 : imgCfg.logoSize === 'lg' ? 54 : 44;
+  const logoRadiusClass = imgCfg.logoShape === 'circle' ? 'rounded-full' : imgCfg.logoShape === 'square' ? 'rounded-lg' : 'rounded-2xl';
+  const logoFitClass = imgCfg.logoFit === 'contain' ? 'object-contain p-1' : 'object-cover';
+
+  const heroMinHeightClass = imgCfg.coverHeight === 'compact' ? 'min-h-[430px] py-10' : imgCfg.coverHeight === 'tall' ? 'min-h-[600px] py-16 md:py-24' : 'min-h-[500px] py-12 md:py-16';
+  const coverPosStyle = { objectPosition: imgCfg.coverPosition === 'top' ? 'center top' : imgCfg.coverPosition === 'bottom' ? 'center bottom' : 'center center' };
+  const coverOverlayOpacity = typeof imgCfg.coverOverlayOpacity === 'number' ? imgCfg.coverOverlayOpacity : 0.72;
+
+  const doctorSizeClass = imgCfg.doctorSize === 'sm' ? 'max-w-[270px]' : imgCfg.doctorSize === 'lg' ? 'max-w-[390px]' : 'max-w-[330px]';
+  const doctorAspectClass = imgCfg.doctorAspect === '1/1' ? 'aspect-square' : imgCfg.doctorAspect === '3/4' ? 'aspect-[3/4]' : 'aspect-[4/5]';
+  const doctorShapeClass = imgCfg.doctorShape === 'circle'
+    ? 'rounded-full'
+    : imgCfg.doctorShape === 'arch'
+      ? 'rounded-t-[48%] rounded-b-[28px]'
+      : imgCfg.doctorShape === 'soft'
+        ? 'rounded-[32px]'
+        : 'rounded-tl-[48px] rounded-br-[48px] rounded-tr-2xl rounded-bl-2xl';
+  const doctorImgPos = imgCfg.doctorPosition === 'center' ? 'object-center' : 'object-top';
+  const galleryAspectClass = imgCfg.galleryAspect === '16/9' ? 'aspect-video' : imgCfg.galleryAspect === '1/1' ? 'aspect-square' : 'aspect-[4/3]';
+
+  const statsList = useMemo(() => {
+    const raw = Array.isArray(config?.heroStats) && config.heroStats.length > 0 ? config.heroStats : [
+      { label: 'سنوات الخبرة', value: '10+', icon: 'Award' },
+      { label: 'مرضى سعداء', value: '1500+', icon: 'Heart' },
+      { label: 'تقييم المرضى', value: reviews.length > 0 ? '4.9 ★' : 'رعاية مميزة', icon: 'Star' },
+    ];
+    return raw.slice(0, 4);
+  }, [config?.heroStats, reviews.length]);
 
   const scrollTo = (key) => {
     const el = sectionRefs[key]?.current;
@@ -213,57 +250,84 @@ export default function PatientPortal({ clinicInfo }) {
     navigate(`/clinic/${clinicInfo.slug}/booking${qs}`);
   };
 
-  const whatsappLink = whatsapp ? `https://wa.me/${whatsapp.startsWith('00') ? whatsapp.slice(2) : whatsapp.replace(/^\+/, '')}` : '';
+  const whatsappLink = whatsapp
+    ? `https://wa.me/${whatsapp.startsWith('00') ? whatsapp.slice(2) : whatsapp.replace(/^\+/, '')}`
+    : '';
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
-      {/* Navbar */}
-      <header className="sticky top-0 z-40 backdrop-blur bg-white/85 dark:bg-gray-950/80 border-b border-gray-200/70 dark:border-gray-800">
+    <div
+      className="min-h-screen transition-colors duration-300"
+      style={{ backgroundColor: 'var(--portal-bg)', color: 'var(--portal-text)', fontFamily: 'var(--portal-font-family, var(--font-arabic))' }}
+    >
+      {/* Top Navbar */}
+      <header
+        className="sticky top-0 z-40 backdrop-blur-xl border-b"
+        style={{ backgroundColor: 'color-mix(in srgb, var(--portal-surface) 86%, transparent)', borderColor: 'var(--portal-border)' }}
+      >
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-primary-500 to-gold-500 flex items-center justify-center text-white font-bold overflow-hidden">
-              {logo ? <img src={logo} alt={clinicName} className="w-full h-full object-cover" /> : <Stethoscope className="w-5 h-5" />}
+            <div
+              className={`${logoRadiusClass} flex items-center justify-center overflow-hidden shrink-0 border shadow-sm`}
+              style={{
+                width: `${logoSizePx}px`,
+                height: `${logoSizePx}px`,
+                background: logo ? 'var(--portal-surface)' : 'linear-gradient(135deg, var(--portal-primary), var(--portal-accent))',
+                borderColor: 'var(--portal-border)',
+                color: 'var(--portal-contrast)',
+              }}
+            >
+              {logo ? <img src={logo} alt={clinicName} className={`w-full h-full ${logoFitClass}`} /> : <Stethoscope className="w-5 h-5" />}
             </div>
             <div className="min-w-0">
-              <p className="font-bold truncate">{clinicName}</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{specialty}</p>
+              <p className="font-extrabold text-base md:text-lg truncate" style={{ color: 'var(--portal-text)' }}>{clinicName}</p>
+              <p className="text-xs truncate" style={{ color: 'var(--portal-muted)' }}>{specialty}</p>
             </div>
           </div>
 
-          <nav className="hidden md:flex items-center gap-2 text-sm">
+          <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
             {[
               ['hero', 'الرئيسية'],
               ['doctor', 'الطبيب'],
-              ['services', 'الخدمات'],
-              ['gallery', 'المعرض'],
-              ['schedule', 'المواعيد'],
+              ...(servicesVisible ? [['services', 'الخدمات']] : []),
+              ...(gallery.length > 0 ? [['gallery', 'المعرض']] : []),
+              ...(workingHoursVisible ? [['schedule', 'المواعيد']] : []),
               ['contact', 'التواصل'],
             ].map(([key, label]) => (
-              <button key={key} onClick={() => scrollTo(key)} className="px-3 py-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300">
+              <button
+                key={key}
+                onClick={() => scrollTo(key)}
+                className="px-3 py-2 rounded-xl transition-colors hover:opacity-80"
+                style={{ color: 'var(--portal-muted)' }}
+              >
                 {label}
               </button>
             ))}
           </nav>
 
           <div className="flex items-center gap-2">
-            <button onClick={() => setDarkMode(v => !v)} className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="تبديل الوضع">
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button
-              onClick={cycleTheme}
-              className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
-              title={`ثيم البوابة: ${PORTAL_THEMES[themeId]?.name || 'الطبي النقي'} — اضغط للتبديل السريع`}
-              aria-label="تبديل ثيم البوابة"
+            <Link
+              to={`/clinic/${clinicInfo.slug}/dashboard`}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold border transition-all hover:opacity-90"
+              style={{ backgroundColor: 'var(--portal-surface)', color: 'var(--portal-primary)', borderColor: 'var(--portal-border)' }}
             >
-              <Palette className="w-4 h-4" />
-            </button>
-            <Link to={`/clinic/${clinicInfo.slug}/dashboard`} className="hidden sm:inline-flex btn-secondary px-3 py-2 text-sm">
+              <User className="w-4 h-4" />
               ملفي الطبي
             </Link>
-            <button onClick={() => handleBookService('')} disabled={!bookingEnabled} className="hidden sm:inline-flex btn-primary px-4 py-2 text-sm disabled:opacity-50">
+            <button
+              onClick={() => handleBookService('')}
+              disabled={!bookingEnabled}
+              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold shadow-md transition-all hover:brightness-105 disabled:opacity-50"
+              style={{ background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark))', color: 'var(--portal-contrast)' }}
+            >
+              <Calendar className="w-4 h-4" />
               احجز موعدًا
             </button>
-            <button onClick={() => setMobileMenuOpen(v => !v)} className="md:hidden p-2 rounded-lg border border-gray-200 dark:border-gray-700">
+            <button
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="md:hidden p-2 rounded-xl border"
+              style={{ borderColor: 'var(--portal-border)', color: 'var(--portal-text)' }}
+              aria-label="القائمة"
+            >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
@@ -271,323 +335,690 @@ export default function PatientPortal({ clinicInfo }) {
 
         <AnimatePresence>
           {mobileMenuOpen && (
-            <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="md:hidden border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 overflow-hidden">
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              className="md:hidden border-t overflow-hidden"
+              style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+            >
               <div className="px-4 py-3 grid grid-cols-2 gap-2 text-sm">
                 {[
-                  ['hero', 'الرئيسية'], ['doctor', 'الطبيب'], ['services', 'الخدمات'], ['gallery', 'المعرض'], ['schedule', 'المواعيد'], ['contact', 'التواصل']
+                  ['hero', 'الرئيسية'],
+                  ['doctor', 'الطبيب'],
+                  ['services', 'الخدمات'],
+                  ['gallery', 'المعرض'],
+                  ['schedule', 'المواعيد'],
+                  ['contact', 'التواصل'],
                 ].map(([key, label]) => (
-                  <button key={key} onClick={() => scrollTo(key)} className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-right">{label}</button>
+                  <button
+                    key={key}
+                    onClick={() => scrollTo(key)}
+                    className="px-3 py-2.5 rounded-xl border text-right font-medium"
+                    style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)', color: 'var(--portal-text)' }}
+                  >
+                    {label}
+                  </button>
                 ))}
-                <Link to={`/clinic/${clinicInfo.slug}/dashboard`} onClick={() => setMobileMenuOpen(false)} className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-right">ملفي الطبي</Link>
-                <button onClick={() => handleBookService('')} className="px-3 py-2 rounded-lg bg-primary-600 text-white text-right">احجز موعدًا</button>
+                <Link
+                  to={`/clinic/${clinicInfo.slug}/dashboard`}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="px-3 py-2.5 rounded-xl border text-right font-semibold"
+                  style={{ backgroundColor: 'var(--portal-soft)', borderColor: 'var(--portal-border)', color: 'var(--portal-primary)' }}
+                >
+                  ملفي الطبي
+                </Link>
+                <button
+                  onClick={() => handleBookService('')}
+                  disabled={!bookingEnabled}
+                  className="px-3 py-2.5 rounded-xl text-right font-bold disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--portal-primary)', color: 'var(--portal-contrast)' }}
+                >
+                  احجز موعدًا
+                </button>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
       </header>
 
-      {/* Hero */}
-      <section ref={sectionRefs.hero} className="relative overflow-hidden">
-        <div className="absolute inset-0">
+      {/* Luxury Medical Split Hero */}
+      <section ref={sectionRefs.hero} className="relative overflow-hidden border-b" style={{ borderColor: 'var(--portal-border)' }}>
+        {/* Background Layer */}
+        <div className="absolute inset-0 pointer-events-none">
           {coverImage ? (
-            <img src={coverImage} alt="صورة الغلاف" className="w-full h-full object-cover" />
+            <>
+              <img src={coverImage} alt="غلاف العيادة" className="w-full h-full object-cover" style={coverPosStyle} />
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: `linear-gradient(120deg, color-mix(in srgb, var(--portal-bg) ${Math.round(coverOverlayOpacity * 100)}%, transparent) 0%, color-mix(in srgb, var(--portal-bg) ${Math.min(96, Math.round(coverOverlayOpacity * 100) + 16)}%, transparent) 58%, var(--portal-bg) 100%)`,
+                }}
+              />
+            </>
           ) : (
-            <div className="w-full h-full bg-gradient-to-br from-primary-700 via-primary-600 to-gold-500" />
+            <>
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: 'radial-gradient(circle at 18% 20%, var(--portal-primaryGlow, rgba(5,150,105,0.14)) 0%, transparent 48%), radial-gradient(circle at 82% 75%, var(--portal-accentGlow, rgba(16,185,129,0.14)) 0%, transparent 45%)',
+                }}
+              />
+              <div
+                className="absolute inset-0 opacity-[0.04]"
+                style={{
+                  backgroundImage: 'radial-gradient(var(--portal-text) 1px, transparent 1px)',
+                  backgroundSize: '22px 22px',
+                }}
+              />
+            </>
           )}
-          <div className="absolute inset-0 bg-black/45" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-black/20 to-transparent" />
         </div>
 
-        <div className="relative max-w-6xl mx-auto px-4 py-14 md:py-20 min-h-[520px] flex items-end">
-          <div className="grid md:grid-cols-2 gap-8 items-end w-full">
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }} className="text-white">
-              <div className="inline-flex items-center gap-2 bg-white/15 border border-white/20 rounded-full px-3 py-1.5 text-sm mb-4 backdrop-blur">
-                <BadgeCheck className="w-4 h-4 text-gold-300" />
-                <span>عيادة معتمدة من Clinic Zone</span>
+        <div className={`relative max-w-6xl mx-auto px-4 ${heroMinHeightClass} flex items-center`}>
+          <div className="grid lg:grid-cols-12 gap-10 lg:gap-8 items-center w-full">
+            {/* Hero Content (Right in RTL) */}
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45 }}
+              className="lg:col-span-7 space-y-6"
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className="inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs md:text-sm font-bold border shadow-sm"
+                  style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-primary)' }}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${openNow ? 'animate-pulse' : ''}`}
+                    style={{ backgroundColor: openNow ? 'var(--portal-primary)' : '#ef4444' }}
+                  />
+                  {openNow ? 'العيادة مفتوحة الآن' : 'الحجز الإلكتروني متاح على مدار الساعة'}
+                </span>
+                {specialty && (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs md:text-sm font-semibold"
+                    style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}
+                  >
+                    <Stethoscope className="w-3.5 h-3.5" />
+                    {specialty}
+                  </span>
+                )}
               </div>
-              <h1 className="text-3xl md:text-5xl font-extrabold leading-tight mb-4">
-                {config?.heroTitle || config?.hero?.title || clinicName}
-              </h1>
-              <p className="text-base md:text-lg text-white/90 leading-relaxed max-w-2xl mb-6">
-                {config?.heroSubtitle || config?.hero?.subtitle || `احجز موعدك بسهولة في ${clinicName} وتابع زيارتك وروشتتك من مكان واحد.`}
-              </p>
 
-              <div className="flex flex-wrap gap-3 mb-6">
-                <button onClick={() => handleBookService('')} disabled={!bookingEnabled} className="btn-primary px-5 py-3 disabled:opacity-50">
-                  <Calendar className="w-5 h-5 ml-2" />
-                  {bookingEnabled ? 'احجز موعدك الآن' : 'الحجز مغلق مؤقتًا'}
+              <div>
+                <h1 className="text-3xl sm:text-4xl md:text-5xl font-black leading-[1.2] tracking-tight" style={{ color: 'var(--portal-text)' }}>
+                  {config?.heroTitle || config?.hero?.title || clinicName}
+                </h1>
+                <p className="mt-4 text-base md:text-lg leading-relaxed max-w-2xl" style={{ color: 'var(--portal-muted)' }}>
+                  {config?.heroSubtitle || config?.hero?.subtitle || `رعاية طبية دقيقة وتجربة حجز منظمة في ${clinicName}. احجز موعدك وتابع ملفك الطبي وروشتاتك بسهولة.`}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => handleBookService('')}
+                  disabled={!bookingEnabled}
+                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-2xl text-base font-bold shadow-lg transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
+                  style={{
+                    background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark))',
+                    color: 'var(--portal-contrast)',
+                    boxShadow: '0 14px 30px -8px var(--portal-primaryGlow, rgba(5,150,105,0.35))',
+                  }}
+                >
+                  <Calendar className="w-5 h-5" />
+                  {bookingEnabled ? (config?.heroPrimaryCTA || config?.hero?.ctaText || 'احجز موعدك الآن') : 'الحجز مغلق مؤقتًا'}
                 </button>
-                <Link to={`/clinic/${clinicInfo.slug}/dashboard`} className="btn-secondary bg-white/15 text-white border-white/25 hover:bg-white/20 px-5 py-3">
-                  <User className="w-5 h-5 ml-2" />
+                <Link
+                  to={`/clinic/${clinicInfo.slug}/dashboard`}
+                  className="inline-flex items-center gap-2 px-5 py-3.5 rounded-2xl text-base font-semibold border transition-all hover:opacity-90"
+                  style={{ backgroundColor: 'var(--portal-surface)', color: 'var(--portal-text)', borderColor: 'var(--portal-border)' }}
+                >
+                  <User className="w-5 h-5" style={{ color: 'var(--portal-primary)' }} />
                   دخول / ملفي الطبي
                 </Link>
+                {whatsappLink && (
+                  <a
+                    href={whatsappLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-3.5 rounded-2xl text-sm font-semibold border transition-all hover:opacity-90"
+                    style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)', borderColor: 'var(--portal-border)' }}
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    واتساب
+                  </a>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-w-xl">
-                <div className="rounded-xl bg-white/10 border border-white/15 p-3 backdrop-blur">
-                  <p className="text-xs text-white/70 mb-1">التخصص</p>
-                  <p className="font-semibold text-sm">{specialty}</p>
+              {/* Stats Cards */}
+              {config?.heroShowStats !== false && (
+                <div className="grid grid-cols-3 gap-3 pt-2 max-w-xl">
+                  {statsList.slice(0, 3).map((stat, idx) => {
+                    const StatIcon = resolveIcon(stat.icon, idx === 0 ? Award : idx === 1 ? Heart : Star);
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-2xl border p-3.5 shadow-sm backdrop-blur-md transition-transform hover:-translate-y-0.5"
+                        style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span
+                            className="w-7 h-7 rounded-lg flex items-center justify-center"
+                            style={{ backgroundColor: idx % 2 === 0 ? 'var(--portal-soft)' : 'var(--portal-accentSoft, var(--portal-soft))', color: idx % 2 === 0 ? 'var(--portal-primary)' : 'var(--portal-accent)' }}
+                          >
+                            <StatIcon className="w-4 h-4" />
+                          </span>
+                        </div>
+                        <p className="text-lg md:text-xl font-black" style={{ color: 'var(--portal-text)' }}>{stat.value}</p>
+                        <p className="text-[11px] md:text-xs font-medium truncate" style={{ color: 'var(--portal-muted)' }}>{stat.label}</p>
+                      </div>
+                    );
+                  })}
                 </div>
-                <div className="rounded-xl bg-white/10 border border-white/15 p-3 backdrop-blur">
-                  <p className="text-xs text-white/70 mb-1">حالة الحجز</p>
-                  <p className="font-semibold text-sm">{bookingEnabled ? 'متاح أونلاين' : 'مغلق مؤقتًا'}</p>
-                </div>
-                <div className="rounded-xl bg-white/10 border border-white/15 p-3 backdrop-blur col-span-2 sm:col-span-1">
-                  <p className="text-xs text-white/70 mb-1">التقييمات</p>
-                  <p className="font-semibold text-sm flex items-center gap-1"><Star className="w-4 h-4 text-gold-300" /> {reviews.length > 0 ? 'تقييمات موثقة' : 'جديد على المنصة'}</p>
-                </div>
-              </div>
+              )}
             </motion.div>
 
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.1 }} className="md:justify-self-end w-full max-w-md">
-              <div className="bg-white/95 dark:bg-gray-900/95 backdrop-blur rounded-2xl border border-white/40 dark:border-gray-700 shadow-2xl p-5">
-                <div className="flex items-center gap-4">
-                  <div className="w-20 h-20 rounded-2xl bg-gray-100 dark:bg-gray-800 overflow-hidden border border-gray-200 dark:border-gray-700 flex items-center justify-center">
-                    {doctorImage ? <img src={doctorImage} alt={doctorName || clinicName} className="w-full h-full object-cover" /> : <User className="w-8 h-8 text-gray-400" />}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs text-primary-600 dark:text-primary-400 font-semibold mb-1">الطبيب / العيادة</p>
-                    <h2 className="text-lg font-bold text-gray-900 dark:text-white truncate">{doctorName || clinicName}</h2>
-                    <p className="text-sm text-gray-600 dark:text-gray-300 truncate">{specialty}</p>
+            {/* Doctor Image inside Elegant Geometric Frame (Left in RTL) */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.55, delay: 0.08 }}
+              className="lg:col-span-5 flex justify-center lg:justify-end"
+            >
+              <div className={`relative w-full ${doctorSizeClass} mx-auto`}>
+                {/* Back geometric rotated layers */}
+                <div
+                  className={`absolute -inset-3 ${doctorShapeClass} rotate-3 opacity-25 pointer-events-none`}
+                  style={{ background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-accent))' }}
+                />
+                <div
+                  className={`absolute -inset-1.5 ${doctorShapeClass} -rotate-2 border-2 pointer-events-none`}
+                  style={{ borderColor: 'var(--portal-accent)', opacity: 0.55 }}
+                />
+
+                {/* Main geometric frame */}
+                <div
+                  className={`relative overflow-hidden border-2 shadow-2xl ${doctorAspectClass} ${doctorShapeClass}`}
+                  style={{
+                    backgroundColor: 'var(--portal-surface)',
+                    borderColor: 'var(--portal-surface)',
+                    boxShadow: '0 24px 50px -12px var(--portal-primaryGlow, rgba(15,23,42,0.22))',
+                  }}
+                >
+                  {doctorImage ? (
+                    <img
+                      src={doctorImage}
+                      alt={doctorName || clinicName}
+                      className={`w-full h-full object-cover ${doctorImgPos}`}
+                    />
+                  ) : (
+                    <div
+                      className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 text-center"
+                      style={{ background: 'linear-gradient(160deg, var(--portal-soft), var(--portal-surface))' }}
+                    >
+                      <div
+                        className="w-24 h-24 rounded-3xl flex items-center justify-center shadow-inner"
+                        style={{ backgroundColor: 'var(--portal-surface)', color: 'var(--portal-primary)' }}
+                      >
+                        <Stethoscope className="w-12 h-12" />
+                      </div>
+                      <p className="font-bold text-lg" style={{ color: 'var(--portal-text)' }}>{doctorName || clinicName}</p>
+                      <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>{specialty}</p>
+                    </div>
+                  )}
+
+                  {/* Subtle bottom gradient for nameplate legibility */}
+                  <div
+                    className="absolute inset-x-0 bottom-0 h-28 pointer-events-none"
+                    style={{ background: 'linear-gradient(to top, rgba(10, 20, 22, 0.72), transparent)' }}
+                  />
+                </div>
+
+                {/* Floating Doctor Nameplate */}
+                <div
+                  className="relative -mt-10 mx-4 rounded-2xl border p-4 shadow-xl backdrop-blur-xl"
+                  style={{ backgroundColor: 'color-mix(in srgb, var(--portal-surface) 94%, transparent)', borderColor: 'var(--portal-border)' }}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <BadgeCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--portal-primary)' }} />
+                        <p className="text-xs font-bold" style={{ color: 'var(--portal-primary)' }}>الطبيب المعالج</p>
+                      </div>
+                      <h2 className="text-base md:text-lg font-extrabold truncate mt-0.5" style={{ color: 'var(--portal-text)' }}>
+                        {doctorName || clinicName}
+                      </h2>
+                      <p className="text-xs truncate" style={{ color: 'var(--portal-muted)' }}>{specialty}</p>
+                    </div>
+                    <button
+                      onClick={() => scrollTo('services')}
+                      className="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center transition-transform hover:scale-105"
+                      style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}
+                      title="استعرض الخدمات"
+                    >
+                      <ChevronDown className="w-5 h-5" />
+                    </button>
                   </div>
                 </div>
-                <div className="mt-4 space-y-2 text-sm text-gray-600 dark:text-gray-300">
-                  {phone && <p className="flex items-center gap-2"><Phone className="w-4 h-4 text-primary-500" /><span dir="ltr">{phone}</span></p>}
-                  {address && <p className="flex items-center gap-2"><MapPin className="w-4 h-4 text-primary-500" /><span className="line-clamp-2">{address}</span></p>}
-                </div>
-                <button onClick={() => scrollTo('services')} className="mt-4 w-full btn-secondary justify-center py-2.5 text-sm">
-                  استعرض الخدمات <ChevronDown className="w-4 h-4 mr-2" />
-                </button>
               </div>
             </motion.div>
           </div>
         </div>
       </section>
 
-      {/* Doctor bio / qualifications */}
+      {/* Quick Info Bar */}
+      <section className="max-w-6xl mx-auto px-4 -mt-6 relative z-10">
+        <div
+          className="rounded-2xl border p-4 md:p-5 shadow-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+          style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}>
+              <Clock className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>مواعيد اليوم ({DAY_LABELS[currentDayKey]})</p>
+              <p className="text-sm font-bold truncate" style={{ color: 'var(--portal-text)' }}>
+                {todayClosed ? 'مغلق اليوم' : `${formatPortalTime12(todayHours.from || todayHours.open)} - ${formatPortalTime12(todayHours.to || todayHours.close)}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: 'var(--portal-accentSoft, var(--portal-soft))', color: 'var(--portal-accent)' }}>
+              <Stethoscope className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>مدة الكشف المتوقعة</p>
+              <p className="text-sm font-bold" style={{ color: 'var(--portal-text)' }}>{consultationDuration} دقيقة</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}>
+              <Phone className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>للتواصل السريع</p>
+              {phone ? (
+                <a href={`tel:${phone}`} dir="ltr" className="text-sm font-bold hover:underline block truncate" style={{ color: 'var(--portal-text)' }}>
+                  {phone}
+                </a>
+              ) : (
+                <p className="text-sm font-bold" style={{ color: 'var(--portal-text)' }}>الحجز الإلكتروني متاح</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: 'var(--portal-accentSoft, var(--portal-soft))', color: 'var(--portal-accent)' }}>
+              <MapPin className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>عنوان العيادة</p>
+              {mapUrl ? (
+                <a href={mapUrl} target="_blank" rel="noreferrer" className="text-sm font-bold hover:underline flex items-center gap-1 truncate" style={{ color: 'var(--portal-text)' }}>
+                  <span className="truncate">{address || 'عرض الموقع على الخريطة'}</span>
+                  <ArrowUpLeft className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--portal-primary)' }} />
+                </a>
+              ) : (
+                <p className="text-sm font-bold truncate" style={{ color: 'var(--portal-text)' }}>{address || clinicName}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Doctor Bio & Qualifications */}
       <section ref={sectionRefs.doctor} className="max-w-6xl mx-auto px-4 py-12">
         <div className="grid md:grid-cols-2 gap-6">
-          <div className="card-surface p-6">
-            <div className="flex items-center gap-2 mb-4">
-              <Stethoscope className="w-5 h-5 text-primary-600" />
-              <h3 className="text-xl font-bold">كلمة الطبيب</h3>
+          <div
+            className="rounded-3xl border p-6 md:p-7 shadow-sm relative overflow-hidden"
+            style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+          >
+            <div className="absolute top-0 inset-x-0 h-1.5" style={{ background: 'linear-gradient(90deg, var(--portal-primary), var(--portal-accent))' }} />
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-11 h-11 rounded-2xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}>
+                <Stethoscope className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-xl font-extrabold" style={{ color: 'var(--portal-text)' }}>كلمة الطبيب</h3>
+                <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>رسالة ورؤية العيادة الطبية</p>
+              </div>
             </div>
-            <p className="text-gray-600 dark:text-gray-300 leading-8 whitespace-pre-line">
-              {doctorBio || 'أهلاً بك. نسعد بخدمتك وتقديم رعاية طبية دقيقة ومتابعة واضحة لحالتك داخل العيادة.'}
+            <p className="leading-8 whitespace-pre-line text-sm md:text-base" style={{ color: 'var(--portal-muted)' }}>
+              {doctorBio || 'أهلاً بك. نسعد بخدمتك وتقديم رعاية طبية دقيقة قائمة على أحدث البروتوكولات العلاجية مع متابعة مستمرة لحالتك داخل العيادة.'}
             </p>
           </div>
-          <div className="card-surface p-6">
-            <div className="flex items-center gap-2 mb-4">
-              <BadgeCheck className="w-5 h-5 text-primary-600" />
-              <h3 className="text-xl font-bold">المؤهلات والخبرة</h3>
+
+          <div
+            className="rounded-3xl border p-6 md:p-7 shadow-sm relative overflow-hidden"
+            style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+          >
+            <div className="absolute top-0 inset-x-0 h-1.5" style={{ background: 'linear-gradient(90deg, var(--portal-accent), var(--portal-primary))' }} />
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-11 h-11 rounded-2xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-accentSoft, var(--portal-soft))', color: 'var(--portal-accent)' }}>
+                <Award className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-xl font-extrabold" style={{ color: 'var(--portal-text)' }}>المؤهلات والخبرة</h3>
+                <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>الاعتماد الأكاديمي والخبرة الإكلينيكية</p>
+              </div>
             </div>
             {doctorQualifications ? (
-              <div className="text-gray-600 dark:text-gray-300 leading-8 whitespace-pre-line">{doctorQualifications}</div>
+              <div className="leading-8 whitespace-pre-line text-sm md:text-base" style={{ color: 'var(--portal-muted)' }}>
+                {doctorQualifications}
+              </div>
             ) : (
-              <ul className="space-y-2 text-gray-600 dark:text-gray-300">
-                <li className="flex items-start gap-2"><CheckLike />خبرة عملية في التشخيص والمتابعة.</li>
-                <li className="flex items-start gap-2"><CheckLike />اهتمام بجودة الخدمة وخصوصية المريض.</li>
-                <li className="flex items-start gap-2"><CheckLike />متابعة واضحة للحالة بعد الكشف عند الحاجة.</li>
+              <ul className="space-y-3 text-sm md:text-base" style={{ color: 'var(--portal-muted)' }}>
+                <li className="flex items-start gap-2.5"><CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" style={{ color: 'var(--portal-primary)' }} /><span>خبرة عملية متقدمة في التشخيص الدقيق ووضع خطط العلاج المناسبة.</span></li>
+                <li className="flex items-start gap-2.5"><CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" style={{ color: 'var(--portal-primary)' }} /><span>التزام تام بأعلى معايير الجودة والتعقيم وخصوصية المريض.</span></li>
+                <li className="flex items-start gap-2.5"><CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" style={{ color: 'var(--portal-primary)' }} /><span>متابعة منظمة للزيارات والروشتات عبر الملف الطبي الإلكتروني.</span></li>
               </ul>
             )}
           </div>
         </div>
       </section>
 
-      {/* Services */}
-      <section ref={sectionRefs.services} className="max-w-6xl mx-auto px-4 pb-12">
-        <div className="flex items-end justify-between gap-4 mb-6">
-          <div>
-            <p className="text-sm text-primary-600 dark:text-primary-400 font-semibold mb-1">خدمات العيادة</p>
-            <h3 className="text-2xl md:text-3xl font-bold">${config?.pricesVisible !== false ? 'الخدمات الطبية والأسعار' : 'الخدمات الطبية'}</h3>
-            <p className="text-gray-600 dark:text-gray-400 mt-2">اختر الخدمة المناسبة واحجز موعدك مباشرة.</p>
-          </div>
-        </div>
-
-        {services.length === 0 ? (
-          <div className="card-surface p-8 text-center text-gray-500 dark:text-gray-400">لم يتم إضافة خدمات بعد. يمكنك الحجز العام من زر "احجز موعدًا".</div>
-        ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {services.map((service, idx) => {
-              const name = service.name || service.title || `خدمة ${idx + 1}`;
-              const priceInfo = storageEngine.getServicePriceDisplay(service);
-              return (
-                <motion.div key={service.id || idx} initial={{ opacity: 0, y: 10 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} className="card-surface p-5 flex flex-col">
-                  <div className="flex items-start justify-between gap-3 mb-3">
-                    <div className="w-11 h-11 rounded-xl bg-primary-50 dark:bg-primary-900/20 text-primary-600 flex items-center justify-center">
-                      <Sparkles className="w-5 h-5" />
-                    </div>
-                    {priceInfo.label && (
-                      <span
-                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg ${priceInfo.show ? '' : 'border'}`}
-                        style={priceInfo.show
-                          ? { color: 'var(--portal-primary)', background: 'var(--portal-soft)' }
-                          : { color: 'var(--portal-muted)', borderColor: 'var(--portal-border)' }}
-                      >
-                        {priceInfo.label}
-                      </span>
-                    )}
-                  </div>
-                  <h4 className="font-bold text-lg mb-2">{name}</h4>
-                  <p className="text-sm text-gray-600 dark:text-gray-400 leading-7 flex-1">{service.description || 'خدمة طبية مقدمة داخل العيادة.'}</p>
-                  <div className="mt-4 flex items-center justify-between gap-3">
-                    <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1"><Clock className="w-3.5 h-3.5" />{service.duration ? `${service.duration} دقيقة` : 'حسب الموعد'}</span>
-                    <button onClick={() => handleBookService(service.id)} disabled={!bookingEnabled} className="btn-primary px-3 py-2 text-sm disabled:opacity-50">
-                      احجز هذه الخدمة
-                    </button>
-                  </div>
-                </motion.div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Gallery */}
-      <section ref={sectionRefs.gallery} className="max-w-6xl mx-auto px-4 pb-12">
-        <div className="flex items-end justify-between gap-4 mb-6">
-          <div>
-            <p className="text-sm text-primary-600 dark:text-primary-400 font-semibold mb-1">صور العيادة</p>
-            <h3 className="text-2xl md:text-3xl font-bold">معرض العيادة</h3>
-          </div>
-        </div>
-        {gallery.length === 0 ? (
-          <div className="card-surface p-8 text-center text-gray-500 dark:text-gray-400 flex flex-col items-center gap-2">
-            <ImageIcon className="w-8 h-8 opacity-60" />
-            <p>لا توجد صور معرض مضافة حالياً.</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-            {gallery.map((img, idx) => (
-              <button key={idx} onClick={() => setLightboxImage(img)} className="group relative rounded-2xl overflow-hidden border border-gray-200 dark:border-gray-800 bg-gray-100 dark:bg-gray-900 aspect-[4/3]">
-                <img src={img} alt={`صورة العيادة ${idx + 1}`} className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300" loading="lazy" />
-                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/15 transition-colors" />
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Schedule + Contact */}
-      <section ref={sectionRefs.schedule} className="max-w-6xl mx-auto px-4 pb-12">
-        <div className="grid lg:grid-cols-2 gap-6">
-          <div className="card-surface p-6" style={{ borderColor: 'var(--portal-border)' }}>
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-              <div className="flex items-center gap-2">
-                <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'var(--portal-soft)', color: 'var(--portal-primary)' }}>
-                  <Clock className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-xl font-bold">مواعيد عمل العيادة</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">جدولة الأسبوع محدثة من إعدادات العيادة</p>
-                </div>
-              </div>
+      {/* Colored Services Cards */}
+      {servicesVisible && (
+        <section ref={sectionRefs.services} className="max-w-6xl mx-auto px-4 pb-12">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-7">
+            <div>
               <span
-                className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-semibold"
-                style={openNow
-                  ? { background: 'var(--portal-soft)', color: 'var(--portal-primary)' }
-                  : { background: '#fee2e2', color: '#b91c1c' }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full mb-2"
+                style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}
               >
-                <span className="w-2 h-2 rounded-full" style={{ background: 'currentColor' }} />
-                {openNow ? 'مفتوح الآن' : 'مغلق حالياً'}
+                <Sparkles className="w-3.5 h-3.5" />
+                خدمات العيادة
               </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mt-5">
-              {PORTAL_DAY_KEYS.map((key) => {
-                const day = workingHours?.[key] || {};
-                const closed = isDayClosed(day);
-                const isToday = currentDayKey === key;
-                return (
-                  <div
-                    key={key}
-                    className={`relative rounded-xl p-3 text-center border transition-all ${isToday ? 'shadow-md ring-2' : ''}`}
-                    style={{
-                      background: isToday ? 'var(--portal-soft)' : 'var(--portal-surface)',
-                      borderColor: isToday ? 'var(--portal-primary)' : 'var(--portal-border)',
-                      ...(isToday ? { '--tw-ring-color': 'var(--portal-primary)' } : {}),
-                    }}
-                  >
-                    {isToday && (
-                      <span className="absolute -top-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded-full text-white" style={{ background: 'var(--portal-primary)' }}>
-                        اليوم
-                      </span>
-                    )}
-                    <p className="font-bold text-sm mb-2" style={{ color: 'var(--portal-text)' }}>{DAY_LABELS[key]}</p>
-                    {closed ? (
-                      <p className="text-xs font-medium text-red-500">مغلق</p>
-                    ) : (
-                      <p className="text-xs leading-6 font-medium" style={{ color: 'var(--portal-muted)' }} dir="rtl">
-                        {formatPortalTime12(day.from || day.open)}
-                        <br />
-                        إلى {formatPortalTime12(day.to || day.close)}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl p-4" style={{ background: 'var(--portal-soft)', border: '1px solid var(--portal-border)' }}>
-              <div className="flex items-center gap-2 text-sm">
-                <Stethoscope className="w-4 h-4" style={{ color: 'var(--portal-primary)' }} />
-                <span className="font-semibold">مدة الكشف التقريبية: {consultationDuration} دقيقة</span>
-              </div>
-              <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>
-                تُعرض المواعيد بصيغة صباحاً / مساءً، وقد تتغير حسب ضغط العيادة.
+              <h3 className="text-2xl md:text-3xl font-black" style={{ color: 'var(--portal-text)' }}>
+                {config?.pricesVisible !== false ? 'الخدمات الطبية والأسعار' : 'الخدمات الطبية المتخصصة'}
+              </h3>
+              <p className="mt-1.5 text-sm md:text-base" style={{ color: 'var(--portal-muted)' }}>
+                اختر الخدمة المناسبة لحالتك واحجز موعدك مباشرة.
               </p>
             </div>
           </div>
 
-          <div ref={sectionRefs.contact} className="card-surface p-6">
-            <div className="flex items-center gap-2 mb-4">
-              <Phone className="w-5 h-5 text-primary-600" />
-              <h3 className="text-xl font-bold">التواصل والموقع</h3>
+          {services.length === 0 ? (
+            <div
+              className="rounded-3xl border p-8 text-center text-sm"
+              style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-muted)' }}
+            >
+              لم يتم إضافة خدمات بعد. يمكنك الحجز العام من زر "احجز موعدًا".
             </div>
-            <div className="space-y-3 text-sm">
-              {phone && (
-                <a href={`tel:${phone}`} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-800/60 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-                  <Phone className="w-4 h-4 text-primary-600" />
-                  <span className="text-gray-500">الهاتف:</span>
-                  <span dir="ltr" className="font-medium text-gray-800 dark:text-gray-100">{phone}</span>
-                </a>
-              )}
-              {whatsappLink && (
-                <a href={whatsappLink} target="_blank" rel="noreferrer" className="flex items-center gap-3 p-3 rounded-xl bg-green-50 dark:bg-green-900/10 hover:bg-green-100 dark:hover:bg-green-900/20 transition-colors">
-                  <MessageCircle className="w-4 h-4 text-green-600" />
-                  <span className="text-gray-600 dark:text-gray-300">واتساب مباشر</span>
-                  <span className="mr-auto text-green-700 dark:text-green-400 text-xs font-medium">فتح المحادثة</span>
-                </a>
-              )}
-              {email && (
-                <a href={`mailto:${email}`} className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-800/60 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-                  <Mail className="w-4 h-4 text-primary-600" />
-                  <span className="text-gray-500">البريد:</span>
-                  <span dir="ltr" className="font-medium text-gray-800 dark:text-gray-100 truncate">{email}</span>
-                </a>
-              )}
-              {address && (
-                <div className="flex items-start gap-3 p-3 rounded-xl bg-gray-50 dark:bg-gray-800/60">
-                  <MapPin className="w-4 h-4 text-primary-600 mt-0.5" />
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {services.map((service, idx) => {
+                const name = service.name || service.title || `خدمة ${idx + 1}`;
+                const priceInfo = storageEngine.getServicePriceDisplay(service);
+                const palette = SERVICE_CARD_ACCENTS[idx % SERVICE_CARD_ACCENTS.length];
+                const ServiceIcon = resolveIcon(service.icon, Sparkles);
+                return (
+                  <motion.div
+                    key={service.id || idx}
+                    initial={{ opacity: 0, y: 12 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true }}
+                    className="group rounded-3xl border overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col"
+                    style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+                  >
+                    <div className="h-2 w-full" style={{ backgroundColor: palette.top }} />
+                    <div className="p-5 md:p-6 flex flex-col flex-1">
+                      <div className="flex items-start justify-between gap-3 mb-4">
+                        <div
+                          className="w-12 h-12 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
+                          style={{ backgroundColor: palette.tint, color: palette.badgeText }}
+                        >
+                          <ServiceIcon className="w-6 h-6" />
+                        </div>
+                        {priceInfo.label && (
+                          <span
+                            className="text-xs font-bold px-3 py-1.5 rounded-xl border"
+                            style={priceInfo.show
+                              ? { backgroundColor: palette.tint, color: palette.badgeText, borderColor: 'transparent' }
+                              : { backgroundColor: 'var(--portal-bg)', color: 'var(--portal-muted)', borderColor: 'var(--portal-border)' }}
+                          >
+                            {priceInfo.label}
+                          </span>
+                        )}
+                      </div>
+
+                      <h4 className="font-extrabold text-lg mb-2" style={{ color: 'var(--portal-text)' }}>{name}</h4>
+                      <p className="text-sm leading-7 flex-1" style={{ color: 'var(--portal-muted)' }}>
+                        {service.description || 'خدمة طبية متخصصة مقدمة داخل العيادة بأعلى درجات العناية.'}
+                      </p>
+
+                      <div className="mt-5 pt-4 border-t flex items-center justify-between gap-3" style={{ borderColor: 'var(--portal-border)' }}>
+                        <span className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--portal-muted)' }}>
+                          <Clock className="w-3.5 h-3.5" style={{ color: palette.badgeText }} />
+                          {service.duration ? `${service.duration} دقيقة` : `${consultationDuration} دقيقة`}
+                        </span>
+                        <button
+                          onClick={() => handleBookService(service.id)}
+                          disabled={!bookingEnabled}
+                          className="px-4 py-2 rounded-xl text-xs md:text-sm font-bold transition-all hover:brightness-105 disabled:opacity-50"
+                          style={{ backgroundColor: palette.top, color: '#ffffff' }}
+                        >
+                          احجز هذه الخدمة
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Gallery */}
+      {gallery.length > 0 && (
+        <section ref={sectionRefs.gallery} className="max-w-6xl mx-auto px-4 pb-12">
+          <div className="mb-6">
+            <span
+              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full mb-2"
+              style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              جولة داخل المكان
+            </span>
+            <h3 className="text-2xl md:text-3xl font-black" style={{ color: 'var(--portal-text)' }}>معرض العيادة</h3>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+            {gallery.map((img, idx) => (
+              <button
+                key={idx}
+                onClick={() => setLightboxImage(img)}
+                className={`group relative rounded-2xl overflow-hidden border shadow-sm ${galleryAspectClass}`}
+                style={{ borderColor: 'var(--portal-border)', backgroundColor: 'var(--portal-surface)' }}
+              >
+                <img src={img} alt={`صورة العيادة ${idx + 1}`} className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300" loading="lazy" />
+                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/15 transition-colors" />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Schedule + Contact */}
+      <section ref={sectionRefs.schedule} className="max-w-6xl mx-auto px-4 pb-12">
+        <div className="grid lg:grid-cols-12 gap-6">
+          {workingHoursVisible && (
+            <div
+              className="lg:col-span-7 rounded-3xl border p-6 shadow-sm"
+              style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}>
+                    <Clock className="w-5 h-5" />
+                  </div>
                   <div>
-                    <p className="text-gray-500 mb-1">العنوان</p>
-                    <p className="font-medium text-gray-800 dark:text-gray-100 leading-7">{address}</p>
+                    <h3 className="text-xl font-extrabold" style={{ color: 'var(--portal-text)' }}>مواعيد عمل العيادة</h3>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--portal-muted)' }}>جدول أسبوعي محدث لحظياً من إعدادات العيادة</p>
                   </div>
                 </div>
-              )}
-              {mapUrl && (
-                <a href={mapUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-primary-600 dark:text-primary-400 font-medium hover:underline">
-                  <ExternalLink className="w-4 h-4" />
-                  فتح الموقع على Google Maps
-                </a>
-              )}
+                <span
+                  className="inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs md:text-sm font-bold"
+                  style={openNow
+                    ? { backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }
+                    : { backgroundColor: 'rgba(239, 68, 68, 0.14)', color: '#dc2626' }}
+                >
+                  <span className={`w-2 h-2 rounded-full ${openNow ? 'animate-pulse' : ''}`} style={{ backgroundColor: 'currentColor' }} />
+                  {openNow ? 'مفتوح الآن' : 'مغلق حالياً'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 mt-6">
+                {PORTAL_DAY_KEYS.map((key) => {
+                  const day = workingHours?.[key] || {};
+                  const closed = isDayClosed(day);
+                  const isToday = currentDayKey === key;
+                  return (
+                    <div
+                      key={key}
+                      className={`relative rounded-2xl p-3 text-center border transition-all ${isToday ? 'shadow-md scale-[1.02]' : ''}`}
+                      style={{
+                        backgroundColor: isToday ? 'var(--portal-soft)' : 'var(--portal-bg)',
+                        borderColor: isToday ? 'var(--portal-primary)' : 'var(--portal-border)',
+                        boxShadow: isToday ? '0 0 0 2px var(--portal-primaryGlow, rgba(5,150,105,0.2))' : undefined,
+                      }}
+                    >
+                      {isToday && (
+                        <span
+                          className="absolute -top-2.5 right-2 text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-sm"
+                          style={{ backgroundColor: 'var(--portal-primary)', color: 'var(--portal-contrast)' }}
+                        >
+                          اليوم
+                        </span>
+                      )}
+                      <p className="font-bold text-sm mb-2" style={{ color: 'var(--portal-text)' }}>{DAY_LABELS[key]}</p>
+                      {closed ? (
+                        <p className="text-xs font-bold text-red-500 py-2">مغلق</p>
+                      ) : (
+                        <p className="text-[11px] leading-6 font-semibold" style={{ color: 'var(--portal-muted)' }} dir="rtl">
+                          {formatPortalTime12(day.from || day.open)}
+                          <br />
+                          إلى {formatPortalTime12(day.to || day.close)}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div
+                className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 border"
+                style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)' }}
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <Stethoscope className="w-4 h-4" style={{ color: 'var(--portal-primary)' }} />
+                  <span className="font-bold" style={{ color: 'var(--portal-text)' }}>مدة الكشف التقريبية: {consultationDuration} دقيقة</span>
+                </div>
+                <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>
+                  تُعرض المواعيد بصيغة صباحاً / مساءً حسب جدول العيادة.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div
+            ref={sectionRefs.contact}
+            className={`${workingHoursVisible ? 'lg:col-span-5' : 'lg:col-span-12'} rounded-3xl border p-6 shadow-sm flex flex-col justify-between`}
+            style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+          >
+            <div>
+              <div className="flex items-center gap-3 mb-5">
+                <div className="w-11 h-11 rounded-2xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-accentSoft, var(--portal-soft))', color: 'var(--portal-accent)' }}>
+                  <Phone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-extrabold" style={{ color: 'var(--portal-text)' }}>التواصل والموقع</h3>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--portal-muted)' }}>تواصل مباشر أو احصل على الاتجاهات</p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 text-sm">
+                {phone && (
+                  <a
+                    href={`tel:${phone}`}
+                    className="flex items-center gap-3 p-3 rounded-2xl border transition-colors hover:opacity-90"
+                    style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)' }}
+                  >
+                    <Phone className="w-4 h-4 shrink-0" style={{ color: 'var(--portal-primary)' }} />
+                    <span style={{ color: 'var(--portal-muted)' }}>الهاتف:</span>
+                    <span dir="ltr" className="font-bold mr-auto" style={{ color: 'var(--portal-text)' }}>{phone}</span>
+                  </a>
+                )}
+                {whatsappLink && (
+                  <a
+                    href={whatsappLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-3 p-3 rounded-2xl border transition-colors hover:opacity-90"
+                    style={{ backgroundColor: 'var(--portal-soft)', borderColor: 'var(--portal-border)' }}
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" style={{ color: 'var(--portal-primary)' }} />
+                    <span className="font-semibold" style={{ color: 'var(--portal-text)' }}>واتساب مباشر</span>
+                    <span className="mr-auto text-xs font-bold" style={{ color: 'var(--portal-primary)' }}>فتح المحادثة</span>
+                  </a>
+                )}
+                {email && (
+                  <a
+                    href={`mailto:${email}`}
+                    className="flex items-center gap-3 p-3 rounded-2xl border transition-colors hover:opacity-90"
+                    style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)' }}
+                  >
+                    <Mail className="w-4 h-4 shrink-0" style={{ color: 'var(--portal-primary)' }} />
+                    <span style={{ color: 'var(--portal-muted)' }}>البريد:</span>
+                    <span dir="ltr" className="font-semibold mr-auto truncate" style={{ color: 'var(--portal-text)' }}>{email}</span>
+                  </a>
+                )}
+                {address && (
+                  <div
+                    className="flex items-start gap-3 p-3 rounded-2xl border"
+                    style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)' }}
+                  >
+                    <MapPin className="w-4 h-4 mt-0.5 shrink-0" style={{ color: 'var(--portal-primary)' }} />
+                    <div>
+                      <p className="text-xs mb-0.5" style={{ color: 'var(--portal-muted)' }}>العنوان</p>
+                      <p className="font-semibold leading-6" style={{ color: 'var(--portal-text)' }}>{address}</p>
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {mapUrl && (
+                    <a href={mapUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
+                      <ExternalLink className="w-3.5 h-3.5" /> خريطة Google Maps
+                    </a>
+                  )}
+                  {facebookUrl && (
+                    <a href={facebookUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
+                      <ExternalLink className="w-3.5 h-3.5" /> Facebook
+                    </a>
+                  )}
+                  {instagramUrl && (
+                    <a href={instagramUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
+                      <ExternalLink className="w-3.5 h-3.5" /> Instagram
+                    </a>
+                  )}
+                </div>
+              </div>
             </div>
 
-            <div className="mt-5 rounded-xl border border-primary-100 dark:border-primary-900/40 bg-primary-50/60 dark:bg-primary-900/10 p-4">
-              <p className="text-sm font-semibold text-primary-800 dark:text-primary-200 mb-1">حجز سريع</p>
-              <p className="text-sm text-gray-600 dark:text-gray-300 mb-3">سجّل بياناتك مرة واحدة واحجز موعدك في دقائق.</p>
-              <button onClick={() => handleBookService('')} disabled={!bookingEnabled} className="btn-primary w-full justify-center py-2.5 disabled:opacity-50">
-                <Calendar className="w-4 h-4 ml-2" />
+            <div className="mt-5 rounded-2xl border p-4" style={{ backgroundColor: 'var(--portal-soft)', borderColor: 'var(--portal-border)' }}>
+              <p className="text-sm font-extrabold mb-1" style={{ color: 'var(--portal-primary)' }}>حجز فوري ومباشر</p>
+              <p className="text-xs mb-3" style={{ color: 'var(--portal-muted)' }}>اختر الموعد المناسب لك واحصل على تأكيد فوري.</p>
+              <button
+                onClick={() => handleBookService('')}
+                disabled={!bookingEnabled}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+                style={{ background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark))', color: 'var(--portal-contrast)' }}
+              >
+                <Calendar className="w-4 h-4" />
                 الانتقال إلى صفحة الحجز
               </button>
             </div>
@@ -596,44 +1027,68 @@ export default function PatientPortal({ clinicInfo }) {
       </section>
 
       {/* Reviews */}
-      <section className="max-w-6xl mx-auto px-4 pb-14">
-        <div className="flex items-center gap-2 mb-5">
-          <Star className="w-5 h-5 text-gold-500" />
-          <h3 className="text-xl font-bold">آراء المرضى</h3>
-        </div>
-        {loadingReviews ? (
-          <div className="card-surface p-6 text-gray-500 dark:text-gray-400">جارٍ تحميل التقييمات...</div>
-        ) : reviews.length === 0 ? (
-          <div className="card-surface p-6 text-gray-500 dark:text-gray-400">لا توجد تقييمات موثقة بعد.</div>
-        ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {reviews.slice(0, 6).map((r) => (
-              <div key={r.id} className="card-surface p-5">
-                <div className="flex items-center justify-between mb-2">
-                  <p className="font-semibold">{r.patientName || 'مريض'}</p>
-                  <div className="flex items-center gap-1 text-gold-500">
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <Star key={i} className={`w-4 h-4 ${i < Number(r.rating || 0) ? 'fill-current' : ''}`} />
-                    ))}
-                  </div>
-                </div>
-                <p className="text-sm text-gray-600 dark:text-gray-300 leading-7">{r.comment || 'تجربة جيدة وخدمة محترمة.'}</p>
-              </div>
-            ))}
+      {reviewsVisible && (
+        <section className="max-w-6xl mx-auto px-4 pb-14">
+          <div className="flex items-center gap-2.5 mb-5">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-accent)' }}>
+              <Star className="w-5 h-5" />
+            </div>
+            <h3 className="text-xl md:text-2xl font-extrabold" style={{ color: 'var(--portal-text)' }}>آراء المرضى</h3>
           </div>
-        )}
-      </section>
+          {loadingReviews ? (
+            <div className="rounded-3xl border p-6 text-sm" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-muted)' }}>
+              جارٍ تحميل التقييمات...
+            </div>
+          ) : reviews.length === 0 ? (
+            <div className="rounded-3xl border p-6 text-sm" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-muted)' }}>
+              لا توجد تقييمات موثقة بعد.
+            </div>
+          ) : (
+            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {reviews.slice(0, 6).map((r) => (
+                <div key={r.id} className="rounded-3xl border p-5 shadow-sm" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}>
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="font-bold" style={{ color: 'var(--portal-text)' }}>{r.patientName || 'مريض'}</p>
+                    <div className="flex items-center gap-0.5 text-amber-400">
+                      {Array.from({ length: 5 }).map((_, i) => (
+                        <Star key={i} className={`w-4 h-4 ${i < Number(r.rating || 0) ? 'fill-current' : 'opacity-30'}`} />
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-sm leading-7" style={{ color: 'var(--portal-muted)' }}>{r.comment || 'تجربة جيدة وخدمة محترمة.'}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
-      {/* Footer CTA */}
-      <footer className="border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950">
+      {/* White-Label Footer */}
+      <footer className="border-t" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}>
         <div className="max-w-6xl mx-auto px-4 py-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div>
-            <p className="font-bold text-lg">{clinicName}</p>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">بوابة المريض الآمنة لحجز المواعيد ومتابعة الزيارات والروشتات.</p>
+            <p className="font-extrabold text-lg" style={{ color: 'var(--portal-text)' }}>{clinicName}</p>
+            <p className="text-sm mt-1" style={{ color: 'var(--portal-muted)' }}>بوابة إلكترونية متكاملة لحجز المواعيد ومتابعة الزيارات والروشتات.</p>
+            <p className="text-[11px] mt-3 opacity-70" style={{ color: 'var(--portal-muted)' }}>
+              هذه العيادة مشغّلة تقنياً بواسطة Clinic Zone
+            </p>
           </div>
-          <div className="flex gap-2">
-            <Link to={`/clinic/${clinicInfo.slug}/dashboard`} className="btn-secondary px-4 py-2">ملفي الطبي</Link>
-            <button onClick={() => handleBookService('')} className="btn-primary px-4 py-2">احجز الآن</button>
+          <div className="flex gap-2.5">
+            <Link
+              to={`/clinic/${clinicInfo.slug}/dashboard`}
+              className="px-4 py-2.5 rounded-xl text-sm font-semibold border"
+              style={{ backgroundColor: 'var(--portal-bg)', color: 'var(--portal-primary)', borderColor: 'var(--portal-border)' }}
+            >
+              ملفي الطبي
+            </Link>
+            <button
+              onClick={() => handleBookService('')}
+              disabled={!bookingEnabled}
+              className="px-5 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50"
+              style={{ background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark))', color: 'var(--portal-contrast)' }}
+            >
+              احجز الآن
+            </button>
           </div>
         </div>
       </footer>
@@ -653,8 +1108,4 @@ export default function PatientPortal({ clinicInfo }) {
       </AnimatePresence>
     </div>
   );
-}
-
-function CheckLike() {
-  return <span className="mt-2 w-1.5 h-1.5 rounded-full bg-primary-500 inline-block flex-shrink-0" />;
 }

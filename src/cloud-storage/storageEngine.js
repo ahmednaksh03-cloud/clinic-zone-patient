@@ -131,11 +131,23 @@ class PatientPortalStorageEngine {
       appearance: {
         ...defaults.appearance,
         ...appearance,
-        primaryColor: appearance.primaryColor || src.appearancePrimaryColor || defaults.appearance.primaryColor,
-        secondaryColor: appearance.secondaryColor || src.appearanceSecondaryColor || defaults.appearance.secondaryColor,
-        fontFamily: appearance.fontFamily || src.appearanceFontFamily || defaults.appearance.fontFamily,
-        logo: appearance.logo || clinic.logoUrl || clinic.logo || defaults.appearance.logo,
+        themeId: src.themeId || appearance.themeId || 'emerald-white',
+        primaryColor: src.appearancePrimaryColor || appearance.primaryColor || '',
+        accentColor: src.appearanceAccentColor || appearance.accentColor || src.appearanceSecondaryColor || appearance.secondaryColor || '',
+        secondaryColor: src.appearanceSecondaryColor || appearance.secondaryColor || src.appearanceAccentColor || appearance.accentColor || '',
+        backgroundColor: src.appearanceBackgroundColor || appearance.backgroundColor || '',
+        fontFamily: src.appearanceFontFamily || appearance.fontFamily || 'Cairo',
+        logo: src.logoUrl || appearance.logo || clinic.logoUrl || clinic.logo || defaults.appearance.logo,
       },
+      logoUrl: src.logoUrl || appearance.logo || clinic.logoUrl || clinic.logo || '',
+      imageSettings: src.imageSettings && typeof src.imageSettings === 'object' ? src.imageSettings : {},
+      heroStats: Array.isArray(src.heroStats) && src.heroStats.length > 0 ? src.heroStats : [
+        { label: 'سنوات الخبرة', value: '10+', icon: 'Award' },
+        { label: 'مرضى سعداء', value: '1500+', icon: 'Heart' },
+        { label: 'نسبة الرضا', value: '99%', icon: 'Star' },
+      ],
+      doctorName: src.doctorName || hero.doctorName || clinic.doctorName || clinic.ownerName || '',
+      specialty: src.specialty || hero.specialty || clinic.specialty || clinic.doctorSpecialty || '',
       features: {
         ...defaults.features,
         ...features,
@@ -168,10 +180,11 @@ class PatientPortalStorageEngine {
     };
   }
 
-  async resolvePortalConfig(clinicId) {
+  async resolvePortalConfig(clinicId, docIdOverride = null) {
     // Source of truth: clinics/{clinicId}.settings.patientPortalConfig
+    const docKey = docIdOverride || clinicId;
     try {
-      const clinicDoc = await clinicsApi.getById(clinicId);
+      const clinicDoc = (await clinicsApi.getById(docKey)) || (docKey !== clinicId ? await clinicsApi.getById(clinicId) : null);
       const fromClinic = clinicDoc?.settings?.patientPortalConfig;
       if (fromClinic && typeof fromClinic === 'object' && Object.keys(fromClinic).length > 0) {
         return this.normalizePortalConfig(fromClinic, clinicDoc);
@@ -230,7 +243,7 @@ class PatientPortalStorageEngine {
       };
 
       // Source of truth: clinic.settings.patientPortalConfig, fallback: patientPortalConfig collection
-      this.clinicConfig = await this.resolvePortalConfig(this.currentClinic.id);
+      this.clinicConfig = await this.resolvePortalConfig(this.currentClinic.id, this.currentClinic.docId);
 
       this.initialized = true;
       console.log(`Patient Portal initialized for clinic: ${this.currentClinic.name} (${this.currentClinic.slug})`);
@@ -274,9 +287,11 @@ class PatientPortalStorageEngine {
         confirmationMessage: 'تم حجز موعدك بنجاح! سنتواصل معك للتأكيد.'
       },
       appearance: {
-        primaryColor: '#1e3a5f',
-        secondaryColor: '#d4a574',
-        fontFamily: 'Tajawal',
+        primaryColor: '',
+        secondaryColor: '',
+        accentColor: '',
+        backgroundColor: '',
+        fontFamily: 'Cairo',
         darkMode: false,
         logo: '',
         favicon: ''
@@ -394,8 +409,9 @@ class PatientPortalStorageEngine {
     let gotPrimary = false;
 
     try {
+      const docKey = this.currentClinic.docId || this.currentClinic.id;
       unsubPrimary = clinicsApi.onSnapshotById
-        ? clinicsApi.onSnapshotById(this.currentClinic.id, (clinicDoc) => {
+        ? clinicsApi.onSnapshotById(docKey, (clinicDoc) => {
             const cfg = clinicDoc?.settings?.patientPortalConfig;
             if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
               gotPrimary = true;

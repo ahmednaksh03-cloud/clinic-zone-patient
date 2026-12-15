@@ -458,12 +458,14 @@ html[data-theme="dark-emerald"] {
 html[data-theme] body {
   background-color: var(--portal-bg) !important;
   color: var(--portal-text) !important;
+  font-family: var(--portal-font-family, var(--font-arabic)) !important;
 }
 
 html[data-theme] .card-surface,
 html[data-theme] .card-light,
 html[data-theme] [class*="bg-gray-50"],
 html[data-theme] [class*="bg-gray-900"],
+html[data-theme] [class*="bg-gray-950"],
 html[data-theme] [class*="bg-gray-800"],
 html[data-theme] [class*="bg-white"] {
   background-color: var(--portal-surface) !important;
