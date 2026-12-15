@@ -44,6 +44,148 @@ class PatientPortalStorageEngine {
   }
 
   /**
+   * Normalize portal config from doctor dashboard schema to patient-portal schema.
+   * Supports both nested (hero/services/booking...) and flat (heroTitle/servicesEnabled...) shapes.
+   */
+  normalizePortalConfig(raw = {}, clinic = {}) {
+    const defaults = this.getDefaultConfig();
+    const src = raw && typeof raw === 'object' ? raw : {};
+
+    // working hours: support {enabled,from,to} or {closed,open,close}
+    const normalizeHours = (wh = {}) => {
+      const days = ['saturday','sunday','monday','tuesday','wednesday','thursday','friday'];
+      const out = { ...defaults.workingHours };
+      days.forEach(day => {
+        const d = wh[day] || {};
+        if (typeof d === 'object') {
+          out[day] = {
+            enabled: d.enabled !== undefined ? !!d.enabled : (d.closed !== undefined ? !d.closed : out[day].enabled),
+            from: d.from || d.open || out[day].from,
+            to: d.to || d.close || out[day].to,
+          };
+        }
+      });
+      return out;
+    };
+
+    const services = Array.isArray(src.services) ? src.services.map((s, i) => ({
+      id: s.id || `svc_${i}`,
+      name: s.name || s.title || '',
+      title: s.title || s.name || '',
+      description: s.description || '',
+      price: s.price ?? '',
+      duration: s.duration ?? '',
+      icon: s.iconName || s.icon || '',
+      enabled: s.enabled !== false,
+    })) : defaults.services;
+
+    const doctors = Array.isArray(src.doctors) ? src.doctors.map((d, i) => ({
+      id: d.id || `doc_${i}`,
+      name: d.name || '',
+      specialty: d.specialty || '',
+      bio: d.bio || d.description || '',
+      qualifications: d.qualifications || d.education || '',
+      image: d.image || d.photo || '',
+      experience: d.experience || '',
+      enabled: d.enabled !== false,
+    })) : defaults.doctors;
+
+    const hero = src.hero && typeof src.hero === 'object' ? src.hero : {};
+    const booking = src.booking && typeof src.booking === 'object' ? src.booking : {};
+    const appearance = src.appearance && typeof src.appearance === 'object' ? src.appearance : {};
+    const features = src.features && typeof src.features === 'object' ? src.features : {};
+    const seo = src.seo && typeof src.seo === 'object' ? src.seo : {};
+    const contact = src.contact && typeof src.contact === 'object' ? src.contact : {};
+
+    return {
+      ...defaults,
+      ...src,
+      hero: {
+        ...defaults.hero,
+        enabled: src.heroEnabled ?? hero.enabled ?? defaults.hero.enabled ?? true,
+        title: hero.title || src.heroTitle || clinic.name || defaults.hero.title,
+        subtitle: hero.subtitle || src.heroSubtitle || defaults.hero.subtitle,
+        backgroundImage: hero.backgroundImage || src.heroBackgroundImage || '',
+        doctorImage: hero.doctorImage || src.doctorImage || '',
+        gallery: Array.isArray(hero.gallery) ? hero.gallery : (Array.isArray(src.gallery) ? src.gallery : []),
+        ctaText: hero.ctaText || src.heroPrimaryCTA || defaults.hero.ctaText,
+        ctaAction: hero.ctaAction || 'booking',
+      },
+      services,
+      doctors,
+      workingHours: normalizeHours(src.workingHours || {}),
+      booking: {
+        ...defaults.booking,
+        enabled: src.bookingEnabled ?? booking.enabled ?? defaults.booking.enabled ?? true,
+        slotDuration: Number(booking.slotDuration ?? src.bookingSlotDuration ?? defaults.booking.slotDuration) || 30,
+        advanceBookingDays: Number(booking.advanceBookingDays ?? src.bookingMaxAdvanceDays ?? defaults.booking.advanceBookingDays) || 30,
+        requirePhoneVerification: booking.requirePhoneVerification ?? defaults.booking.requirePhoneVerification,
+        requireEmailVerification: booking.requireEmailVerification ?? defaults.booking.requireEmailVerification,
+        allowWalkins: booking.allowWalkins ?? defaults.booking.allowWalkins,
+        confirmationMessage: booking.confirmationMessage || src.bookingConfirmationMessage || defaults.booking.confirmationMessage,
+      },
+      appearance: {
+        ...defaults.appearance,
+        ...appearance,
+        primaryColor: appearance.primaryColor || src.appearancePrimaryColor || defaults.appearance.primaryColor,
+        secondaryColor: appearance.secondaryColor || src.appearanceSecondaryColor || defaults.appearance.secondaryColor,
+        fontFamily: appearance.fontFamily || src.appearanceFontFamily || defaults.appearance.fontFamily,
+        logo: appearance.logo || clinic.logoUrl || clinic.logo || defaults.appearance.logo,
+      },
+      features: {
+        ...defaults.features,
+        ...features,
+        showReviews: features.showReviews ?? src.featuresReviews ?? defaults.features.showReviews,
+        showDoctors: features.showDoctors ?? src.doctorsEnabled ?? defaults.features.showDoctors,
+        showServices: features.showServices ?? src.servicesEnabled ?? defaults.features.showServices,
+      },
+      seo: {
+        ...defaults.seo,
+        ...seo,
+        metaTitle: seo.metaTitle || src.seoTitle || clinic.name || '',
+        metaDescription: seo.metaDescription || src.seoDescription || '',
+        metaKeywords: seo.metaKeywords || src.seoKeywords || '',
+        ogImage: seo.ogImage || src.seoImageUrl || '',
+      },
+      contact: {
+        phone: contact.phone || src.contactPhone || clinic.phone || '',
+        email: contact.email || src.contactEmail || clinic.email || '',
+        address: contact.address || src.contactAddress || clinic.address || '',
+        mapUrl: contact.mapUrl || src.contactMapEmbedUrl || clinic.mapUrl || '',
+        whatsapp: contact.whatsapp || src.contactWhatsAppNumber || clinic.whatsapp || clinic.phone || '',
+        facebook: contact.facebook || src.contactFacebookUrl || '',
+        instagram: contact.instagram || src.contactInstagramUrl || '',
+        twitter: contact.twitter || src.contactTwitterUrl || '',
+        tiktok: contact.tiktok || src.contactTikTokUrl || '',
+      },
+      clinicName: clinic.name || this.currentClinic?.name || '',
+      clinicId: clinic.id || this.currentClinic?.id || '',
+      slug: clinic.slug || clinic.publicSlug || this.currentClinic?.slug || '',
+    };
+  }
+
+  async resolvePortalConfig(clinicId) {
+    // Source of truth: clinics/{clinicId}.settings.patientPortalConfig
+    try {
+      const clinicDoc = await clinicsApi.getById(clinicId);
+      const fromClinic = clinicDoc?.settings?.patientPortalConfig;
+      if (fromClinic && typeof fromClinic === 'object' && Object.keys(fromClinic).length > 0) {
+        return this.normalizePortalConfig(fromClinic, clinicDoc);
+      }
+      // Fallback: dedicated patientPortalConfig collection
+      const fromCollection = await patientPortalConfigApi.getByClinicId(clinicId);
+      if (fromCollection && typeof fromCollection === 'object') {
+        return this.normalizePortalConfig(fromCollection, clinicDoc || {});
+      }
+      return this.normalizePortalConfig({}, clinicDoc || {});
+    } catch (e) {
+      console.warn('resolvePortalConfig fallback:', e);
+      const fromCollection = await patientPortalConfigApi.getByClinicId(clinicId);
+      return fromCollection ? this.normalizePortalConfig(fromCollection, {}) : this.getDefaultConfig();
+    }
+  }
+
+  /**
    * Initialize the storage engine for a specific clinic
    */
   async initialize(clinicSlugOrId) {
@@ -70,8 +212,8 @@ class PatientPortalStorageEngine {
         name: clinicSummary.name
       };
 
-      // Load clinic portal config
-      this.clinicConfig = await patientPortalConfigApi.getByClinicId(this.currentClinic.id) || this.getDefaultConfig();
+      // Source of truth: clinic.settings.patientPortalConfig, fallback: patientPortalConfig collection
+      this.clinicConfig = await this.resolvePortalConfig(this.currentClinic.id);
 
       this.initialized = true;
       console.log(`Patient Portal initialized for clinic: ${this.currentClinic.name} (${this.currentClinic.slug})`);
@@ -156,36 +298,69 @@ class PatientPortalStorageEngine {
 
   /**
    * Update clinic portal configuration (CMS from doctor dashboard)
+   * Writes to clinics.settings.patientPortalConfig (source of truth) and mirrors to patientPortalConfig collection.
    */
   async updateConfig(config) {
-    if (!this.currentClinic) throw new Error('Not initialized');
+    if (!this.currentClinic) throw new Error('لم يتم تهيئة بوابة العيادة بعد');
 
+    const merged = { ...(this.clinicConfig || this.getDefaultConfig()), ...(config || {}), updatedAt: Date.now() };
+    // Source of truth: clinics document settings
+    try {
+      const clinicDoc = await clinicsApi.getById(this.currentClinic.id);
+      const nextSettings = { ...(clinicDoc?.settings || {}), patientPortalConfig: merged };
+      await clinicsApi.update(this.currentClinic.id, { settings: nextSettings });
+    } catch (e) {
+      console.warn('Failed to write config to clinic.settings, falling back to collection:', e);
+    }
+
+    // Mirror to dedicated collection for backward compatibility
     const configId = `config-${this.currentClinic.id}`;
     await mergeDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, configId, {
       clinicId: this.currentClinic.id,
-      ...config,
+      ...merged,
       updatedAt: Date.now()
     });
 
-    this.clinicConfig = { ...this.clinicConfig, ...config };
+    this.clinicConfig = merged;
     return this.clinicConfig;
   }
 
   /**
-   * Listen to clinic config changes in real-time
+   * Listen to clinic config changes in real-time.
+   * Primary: clinics/{clinicId} (settings.patientPortalConfig). Fallback: patientPortalConfig/config-{clinicId}.
    */
   onConfigChange(callback) {
     if (!this.currentClinic) return () => {};
 
-    const unsubscribe = patientPortalConfigApi.onSnapshotByClinicId(this.currentClinic.id, (config) => {
-      if (config) {
-        this.clinicConfig = config;
-        callback(config);
+    let unsubPrimary = () => {};
+    let unsubFallback = () => {};
+    let gotPrimary = false;
+
+    try {
+      unsubPrimary = clinicsApi.onSnapshotById
+        ? clinicsApi.onSnapshotById(this.currentClinic.id, (clinicDoc) => {
+            const cfg = clinicDoc?.settings?.patientPortalConfig;
+            if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
+              gotPrimary = true;
+              this.clinicConfig = this.normalizePortalConfig(cfg, clinicDoc || {});
+              callback(this.clinicConfig);
+            }
+          })
+        : () => {};
+    } catch (e) {
+      console.warn('Primary config listener unavailable:', e);
+    }
+
+    unsubFallback = patientPortalConfigApi.onSnapshotByClinicId(this.currentClinic.id, (config) => {
+      if (!gotPrimary && config) {
+        this.clinicConfig = this.normalizePortalConfig(config, {});
+        callback(this.clinicConfig);
       }
     });
 
-    this.listeners.set('config', unsubscribe);
-    return unsubscribe;
+    const unsub = () => { try { unsubPrimary(); } catch {} try { unsubFallback(); } catch {} };
+    this.listeners.set('config', unsub);
+    return unsub;
   }
 
   // ============================================
@@ -197,19 +372,25 @@ class PatientPortalStorageEngine {
    * Called before booking - captures: name, phone, email, gender, DOB, area
    */
   async capturePatientLead(patientData) {
-    if (!this.currentClinic) throw new Error('Not initialized');
+    if (!this.currentClinic) throw new Error('لم يتم تهيئة بوابة العيادة بعد');
 
-    const { name, phone, email, gender, dateOfBirth, area, notes } = patientData;
+    const { name, phone, email, gender, dateOfBirth, area, notes, age } = patientData;
 
     // Validate required fields
-    if (!name?.trim() || !phone?.trim()) {
-      throw new Error('الاسم ورقم الهاتف مطلوبان');
+    const nameParts = (name || '').trim().split(/\s+/).filter(Boolean);
+    if (nameParts.length < 3 || !phone?.trim() || !email?.trim()) {
+      throw new Error('يرجى إدخال الاسم الثلاثي ورقم الهاتف والبريد الإلكتروني');
+    }
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email || '').trim());
+    if (!emailOk) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح');
     }
 
-    // Normalize phone
-    const normalizedPhone = phone.replace(/[^0-9]/g, '');
-    if (normalizedPhone.length < 10) {
-      throw new Error('رقم الهاتف غير صحيح');
+    // Normalize phone (Egyptian mobile: 01xxxxxxxxx)
+    const normalizedPhone = (phone || '').replace(/[^0-9]/g, '');
+    const isEgyptianMobile = /^01[0-2,5][0-9]{8}$/.test(normalizedPhone);
+    if (!isEgyptianMobile) {
+      throw new Error('رقم الهاتف غير صحيح. أدخل رقم موبايل مصري بصيغة 01xxxxxxxxx');
     }
 
     // Check if patient already exists in clinic
@@ -224,12 +405,13 @@ class PatientPortalStorageEngine {
       clinicId: this.currentClinic.id,
       name: name.trim(),
       phone: normalizedPhone,
-      email: email?.trim() || '',
+      email: (email || '').trim().toLowerCase(),
       gender: gender || '',
       dateOfBirth: dateOfBirth || '',
+      age: age || '',
       area: area?.trim() || '',
       notes: notes?.trim() || '',
-      source: 'patient_portal',
+      source: 'patient-portal',
       lastVisit: null,
       visitCount: 0
     };
@@ -258,11 +440,12 @@ class PatientPortalStorageEngine {
       clinicName: this.currentClinic.name,
       name: name.trim(),
       phone: normalizedPhone,
-      email: email?.trim() || '',
+      email: (email || '').trim().toLowerCase(),
       gender: gender || '',
+      age: age || '',
       dateOfBirth: dateOfBirth || '',
       area: area?.trim() || '',
-      source: 'patient_portal_booking',
+      source: 'patient-portal',
       status: 'new',
       tags: [],
       notes: notes?.trim() || '',
@@ -286,6 +469,7 @@ class PatientPortalStorageEngine {
       lead = { id: leadId, ...leadDataToSave };
     }
 
+    this.currentPatient = patient;
     this.currentPatient = patient;
 
     // Store in localStorage for session persistence
@@ -330,6 +514,10 @@ class PatientPortalStorageEngine {
   /**
    * Clear patient session (logout)
    */
+  logoutPatient() {
+    this.clearPatientSession();
+  }
+
   clearPatientSession() {
     this.currentPatient = null;
     if (this.currentClinic) {
@@ -376,25 +564,35 @@ class PatientPortalStorageEngine {
    * Considers clinic working hours, existing appointments, and slot duration
    */
   async getAvailableSlots(date) {
-    if (!this.currentClinic) throw new Error('Not initialized');
-    if (!this.clinicConfig) throw new Error('Config not loaded');
+    if (!this.currentClinic) throw new Error('لم يتم تهيئة بوابة العيادة بعد');
+    if (!this.clinicConfig) throw new Error('إعدادات العيادة غير متاحة');
 
-    const dayName = new Date(date).toLocaleDateString('en-US', { weekday: 'lowercase' });
-    const dayConfig = this.clinicConfig.workingHours[dayName];
-
-    if (!dayConfig?.enabled) {
+    if (this.clinicConfig?.booking?.enabled === false || this.clinicConfig?.bookingEnabled === false) {
       return [];
     }
 
+    const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+    const dayName = dayNames[new Date(date + 'T00:00:00').getDay()];
+    const dayConfig = (this.clinicConfig.workingHours || {})[dayName] || {};
+    const closed = dayConfig.closed === true || dayConfig.enabled === false;
+    if (closed) return [];
+
     // Get existing appointments for this date
     const existingAppointments = await appointmentsApi.getByDate(this.currentClinic.id, date);
-    const bookedTimes = new Set(existingAppointments.map(a => a.time));
+    const bookedTimes = new Set(
+      (existingAppointments || [])
+        .filter(a => a && a.status !== 'cancelled')
+        .map(a => String(a.time || '').slice(0,5))
+    );
 
     // Generate slots based on working hours and slot duration
     const slots = [];
-    const slotDuration = this.clinicConfig.booking?.slotDuration || 30;
-    const [startHour, startMinute] = dayConfig.from.split(':').map(Number);
-    const [endHour, endMinute] = dayConfig.to.split(':').map(Number);
+    const slotDuration = Number(this.clinicConfig.booking?.slotDuration || this.clinicConfig.bookingSlotDuration || 30) || 30;
+    const fromStr = dayConfig.from || dayConfig.open || '09:00';
+    const toStr = dayConfig.to || dayConfig.close || '17:00';
+    const [startHour, startMinute] = String(fromStr).split(':').map(Number);
+    const [endHour, endMinute] = String(toStr).split(':').map(Number);
+    if ([startHour,startMinute,endHour,endMinute].some(n => Number.isNaN(n))) return [];
 
     let currentMinutes = startHour * 60 + startMinute;
     const endMinutes = endHour * 60 + endMinute;
@@ -421,27 +619,26 @@ class PatientPortalStorageEngine {
    * Prevents double-booking with atomic check-and-create
    */
   async bookAppointment(appointmentData) {
-    if (!this.currentClinic) throw new Error('Not initialized');
-    if (!this.currentPatient) throw new Error('Patient not authenticated');
+    if (!this.currentClinic) throw new Error('لم يتم تهيئة بوابة العيادة بعد');
+    if (!this.currentPatient) throw new Error('يرجى تسجيل بيانات المريض أولاً');
 
-    const { date, time, serviceId, doctorId, notes } = appointmentData;
+    const { date, time, serviceId, doctorId, notes } = appointmentData || {};
+    if (!date || !time) throw new Error('يرجى اختيار التاريخ والوقت');
 
-    // Verify slot is still available
+    // Verify slot is still available (prevent double booking)
     const existingAppointments = await appointmentsApi.getByDate(this.currentClinic.id, date);
-    const isBooked = existingAppointments.some(a => a.time === time && a.status !== 'cancelled');
-
+    const isBooked = (existingAppointments || []).some(a => String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled');
     if (isBooked) {
-      throw new Error('هذا الموعد محجوز بالفعل، يرجى اختيار وقت آخر');
+      throw new Error('هذا الموعد لم يعد متاحًا، يرجى اختيار وقت آخر');
     }
 
     // Check patient doesn't have another appointment at same time
     const patientAppointments = await appointmentsApi.getByPatientId(this.currentPatient.id);
-    const patientConflict = patientAppointments.some(a =>
-      a.date === date && a.time === time && a.status !== 'cancelled'
+    const patientConflict = (patientAppointments || []).some(a =>
+      a.date === date && String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled'
     );
-
     if (patientConflict) {
-      throw new Error('لديك موعد آخر في نفس الوقت');
+      throw new Error('لديك حجز آخر في نفس الموعد');
     }
 
     // Create appointment
@@ -449,39 +646,43 @@ class PatientPortalStorageEngine {
     const appointment = {
       id: appointmentId,
       clinicId: this.currentClinic.id,
-      clinicName: this.currentClinic.name,
+      clinicName: this.currentClinic.name || '',
       patientId: this.currentPatient.id,
       patientName: this.currentPatient.name,
       patientPhone: this.currentPatient.phone,
-      patientEmail: this.currentPatient.email,
+      patientEmail: this.currentPatient.email || '',
       serviceId: serviceId || '',
       serviceName: '',
+      price: '',
       doctorId: doctorId || '',
       doctorName: '',
       date,
       time,
       status: 'pending', // pending, confirmed, completed, cancelled, no_show
       notes: notes || '',
-      source: 'patient_portal',
+      source: 'online',
       createdAt: Date.now(),
       updatedAt: Date.now()
     };
 
     // Enrich with service/doctor names if provided
     if (serviceId) {
-      const service = this.clinicConfig.services?.find(s => s.id === serviceId);
-      if (service) appointment.serviceName = service.name;
+      const service = (this.clinicConfig?.services || []).find(s => s.id === serviceId);
+      if (service) {
+        appointment.serviceName = service.name || service.title || '';
+        appointment.price = service.price ?? '';
+      }
     }
     if (doctorId) {
-      const doctor = this.clinicConfig.doctors?.find(d => d.id === doctorId);
-      if (doctor) appointment.doctorName = doctor.name;
+      const doctor = (this.clinicConfig?.doctors || []).find(d => d.id === doctorId);
+      if (doctor) appointment.doctorName = doctor.name || '';
     }
 
     await appointmentsApi.create(appointmentId, appointment);
 
     // Update marketing lead status
     const leads = await marketingLeadsApi.getByPhone(this.currentClinic.id, this.currentPatient.phone);
-    if (leads[0]) {
+    if (leads && leads[0]) {
       await marketingLeadsApi.update(leads[0].id, {
         status: 'booked',
         lastInteraction: Date.now(),
@@ -507,11 +708,11 @@ class PatientPortalStorageEngine {
    * Cancel appointment
    */
   async cancelAppointment(appointmentId) {
-    if (!this.currentPatient) throw new Error('Not authenticated');
+    if (!this.currentPatient) throw new Error('يرجى تسجيل الدخول أولاً');
 
     const appointment = await appointmentsApi.getById(appointmentId);
-    if (!appointment) throw new Error('Appointment not found');
-    if (appointment.patientId !== this.currentPatient.id) throw new Error('Unauthorized');
+    if (!appointment) throw new Error('لم يتم العثور على الموعد');
+    if (appointment.patientId !== this.currentPatient.id) throw new Error('غير مصرح بهذا الإجراء');
 
     await appointmentsApi.update(appointmentId, {
       status: 'cancelled',
@@ -590,6 +791,18 @@ class PatientPortalStorageEngine {
   // ============================================
   // PATIENT REVIEWS
   // ============================================
+
+  /** Get patient's own reviews */
+  async getPatientReviews() {
+    if (!this.currentPatient) return [];
+    try {
+      const all = await patientReviewsApi.getByPatientId(this.currentPatient.id);
+      return Array.isArray(all) ? all : [];
+    } catch (e) {
+      console.warn('getPatientReviews fallback:', e);
+      return [];
+    }
+  }
 
   /**
    * Get verified reviews for current clinic

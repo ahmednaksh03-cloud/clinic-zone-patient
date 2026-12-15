@@ -406,6 +406,7 @@ export const clinicsApi = {
   create: (id, data) => setDocument(COLLECTIONS.CLINICS, id, data),
   update: (id, data) => updateDocument(COLLECTIONS.CLINICS, id, data),
   delete: (id) => deleteDocument(COLLECTIONS.CLINICS, id),
+  onSnapshotById: (id, callback) => onDocumentSnapshot(COLLECTIONS.CLINICS, id, callback),
   onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.CLINICS, (docs) => {
     const sorted = docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     callback(sorted);

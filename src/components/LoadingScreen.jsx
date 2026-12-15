@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion';
 
-function LoadingScreen({ message = 'جاري التحميل...' }) {
+function LoadingScreen({ message = 'جارٍ تحميل بوابة العيادة...' }) {
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
       <div className="text-center px-4">
@@ -14,25 +14,20 @@ function LoadingScreen({ message = 'جاري التحميل...' }) {
           </svg>
         </motion.div>
         <motion.p
-          className="text-lg text-gray-600 dark:text-gray-400 font-medium"
+          className="text-lg text-gray-700 dark:text-gray-300 font-medium"
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.2 }}
         >
           {message}
         </motion.p>
-        <motion.div
-          className="flex justify-center gap-2 mt-6"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-        >
-          {[1, 2, 3].map((i) => (
-            <motion.div
+        <motion.div className="mt-4 flex justify-center gap-2" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.4 }}>
+          {[0, 1, 2].map((i) => (
+            <motion.span
               key={i}
-              className="w-2 h-2 rounded-full bg-primary-500"
-              animate={{ y: [0, -8, 0] }}
-              transition={{ duration: 0.6, repeat: Infinity, delay: i * 0.15 }}
+              className="w-2.5 h-2.5 rounded-full bg-primary-500"
+              animate={{ y: [0, -8, 0], opacity: [0.4, 1, 0.4] }}
+              transition={{ duration: 0.8, repeat: Infinity, delay: i * 0.15 }}
             />
           ))}
         </motion.div>

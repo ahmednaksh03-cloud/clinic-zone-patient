@@ -1,786 +1,611 @@
-import { useEffect, useState, useRef } from 'react';
-import { motion } from 'framer-motion';
-import { Link, useNavigate } from 'react-router-dom';
-import { storageEngine } from '../cloud-storage/storageEngine';
+import { useEffect, useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Calendar,
   Clock,
   User,
   Phone,
   Mail,
-  ArrowLeft,
+  ArrowRight,
   ChevronRight,
   ChevronLeft,
   CheckCircle,
   AlertCircle,
   Loader2,
-  X,
-  CalendarDays,
-  UserPlus,
   Shield,
-  Star
+  Stethoscope,
+  CalendarDays,
+  FileText,
+  Hash,
 } from 'lucide-react';
+import { storageEngine } from '../cloud-storage/storageEngine';
 
-function BookingPage({ clinicInfo }) {
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const DAY_LABELS = { saturday: 'السبت', sunday: 'الأحد', monday: 'الاثنين', tuesday: 'الثلاثاء', wednesday: 'الأربعاء', thursday: 'الخميس', friday: 'الجمعة' };
+
+function fmtApiDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+function parseApiDate(s) { return new Date(`${s}T00:00:00`); }
+function fmtDateAr(s) {
+  if (!s) return '';
+  return parseApiDate(s).toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+}
+function fmtTimeAr(timeStr) {
+  if (!timeStr) return '';
+  const [h, m] = String(timeStr).split(':').map(Number);
+  if (Number.isNaN(h)) return timeStr;
+  const suffix = h >= 12 ? 'م' : 'ص';
+  const hour12 = h % 12 || 12;
+  return `${hour12}:${String(m || 0).padStart(2, '0')} ${suffix}`;
+}
+function isValidEgyptPhone(phone) {
+  return /^01[0-2,5][0-9]{8}$/.test(String(phone || '').replace(/[^0-9]/g, ''));
+}
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+export default function BookingPage({ clinicInfo }) {
   const navigate = useNavigate();
-  const [step, setStep] = useState(1); // 1: patient info, 2: date/time, 3: confirm
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const preselectedServiceId = params.get('service') || '';
+
+  const [config, setConfig] = useState(null);
+  const [step, setStep] = useState(1);
+  const [loadingConfig, setLoadingConfig] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [successAppointment, setSuccessAppointment] = useState(null);
+
   const [patientData, setPatientData] = useState({
     name: '',
     phone: '',
     email: '',
     gender: '',
-    dateOfBirth: '',
-    area: '',
-    notes: ''
+    age: '',
+    notes: '',
   });
+  const [selectedService, setSelectedService] = useState(preselectedServiceId);
+  const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState('');
-  const [selectedTime, setSelectedTime] = useState('');
-  const [selectedService, setSelectedService] = useState('');
-  const [selectedDoctor, setSelectedDoctor] = useState('');
   const [availableSlots, setAvailableSlots] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
-  const [appointment, setAppointment] = useState(null);
-  const [config, setConfig] = useState(null);
-  const [currentMonth, setCurrentMonth] = useState(new Date());
-  const calendarRef = useRef(null);
+  const [selectedTime, setSelectedTime] = useState('');
 
-  // Load config on mount
   useEffect(() => {
-    const loadConfig = async () => {
+    let mounted = true;
+    const load = async () => {
       try {
-        const portalConfig = await storageEngine.getConfig();
-        setConfig(portalConfig);
-      } catch (error) {
-        console.error('Failed to load config:', error);
+        const cfg = await storageEngine.getConfig();
+        if (mounted) setConfig(cfg || {});
+      } catch (e) {
+        console.error(e);
+        if (mounted) setConfig({});
+      } finally {
+        if (mounted) setLoadingConfig(false);
       }
     };
-    loadConfig();
+    load();
+    const unsub = storageEngine.onConfigChange((cfg) => mounted && setConfig(cfg || {}));
+    return () => { mounted = false; try { unsub?.(); } catch {} };
+  }, []);
 
-    const unsubscribe = storageEngine.onConfigChange((newConfig) => {
-      setConfig(newConfig);
-    });
-
-    return () => unsubscribe();
-  }, [clinicInfo]);
-
-  const effectiveConfig = config || clinicInfo?.config || storageEngine.getDefaultConfig();
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const maxDate = new Date(today);
-  maxDate.setDate(maxDate.getDate() + (effectiveConfig.booking?.advanceBookingDays || 30));
-
-  // Format date for display
-  const formatDateForDisplay = (date) => {
-    return new Date(date).toLocaleDateString('ar-SA', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
-  };
-
-  // Format date for API (YYYY-MM-DD)
-  const formatDateForAPI = (date) => {
-    return date.toISOString().split('T')[0];
-  };
-
-  // Get days in month
-  const getDaysInMonth = (date) => {
-    const year = date.getFullYear();
-    const month = date.getMonth();
-    const firstDay = new Date(year, month, 1).getDay(); // 0 = Sunday
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const daysInPrevMonth = new Date(year, month, 0).getDate();
-
-    const days = [];
-
-    // Previous month days
-    for (let i = firstDay - 1; i >= 0; i--) {
-      const day = daysInPrevMonth - i;
-      const d = new Date(year, month - 1, day);
-      days.push({ date: d, currentMonth: false, today: false, past: d < today, future: d > maxDate });
-    }
-
-    // Current month days
-    for (let day = 1; day <= daysInMonth; day++) {
-      const d = new Date(year, month, day);
-      const isToday = d.toDateString() === today.toDateString();
-      const isSelected = selectedDate === formatDateForAPI(d);
-      days.push({
-        date: d,
-        currentMonth: true,
-        today: isToday,
-        selected: isSelected,
-        past: d < today && !isToday,
-        future: d > maxDate
-      });
-    }
-
-    // Next month days to fill grid
-    const remaining = 42 - days.length;
-    for (let day = 1; day <= remaining; day++) {
-      const d = new Date(year, month + 1, day);
-      days.push({ date: d, currentMonth: false, today: false, past: false, future: d > maxDate });
-    }
-
-    return days;
-  };
-
-  // Load available slots when date changes
   useEffect(() => {
-    if (selectedDate) {
-      const loadSlots = async () => {
-        setLoadingSlots(true);
-        setError('');
-        try {
-          const slots = await storageEngine.getAvailableSlots(selectedDate);
-          setAvailableSlots(slots);
-        } catch (err) {
-          setError('فشل في تحميل المواعيد المتاحة');
-          console.error(err);
-        } finally {
-          setLoadingSlots(false);
-        }
-      };
-      loadSlots();
+    const existing = storageEngine.getCurrentPatient();
+    if (existing) {
+      setPatientData((prev) => ({
+        ...prev,
+        name: existing.name || '',
+        phone: existing.phone || '',
+        email: existing.email || '',
+        gender: existing.gender || '',
+        age: existing.age || '',
+      }));
     }
-  }, [selectedDate]);
+  }, []);
 
-  // Handle patient info form submit
-  const handlePatientInfoSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
+  const services = useMemo(() => (Array.isArray(config?.services) ? config.services : []).filter(s => s && s.enabled !== false), [config]);
+  const selectedServiceObj = useMemo(() => services.find(s => s.id === selectedService) || null, [services, selectedService]);
+  const workingHours = config?.workingHours || {};
+  const slotDuration = Number(config?.booking?.slotDuration || config?.bookingSlotDuration || 30) || 30;
+  const maxAdvanceDays = Number(config?.booking?.advanceBookingDays || config?.bookingMaxAdvanceDays || 30) || 30;
+  const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
 
-    // Validate required fields
-    if (!patientData.name.trim() || !patientData.phone.trim()) {
-      setError('الاسم ورقم الهاتف مطلوبان');
-      return;
-    }
+  const today = useMemo(() => {
+    const d = new Date();
+    d.setHours(0,0,0,0);
+    return d;
+  }, []);
+  const maxDate = useMemo(() => {
+    const d = new Date(today);
+    d.setDate(d.getDate() + maxAdvanceDays);
+    return d;
+  }, [today, maxAdvanceDays]);
 
-    // Validate phone
-    const normalizedPhone = patientData.phone.replace(/[^0-9]/g, '');
-    if (normalizedPhone.length < 10) {
-      setError('رقم الهاتف غير صحيح');
-      return;
-    }
+  const isDateAllowed = (dateObj) => {
+    if (!dateObj) return false;
+    const d = new Date(dateObj); d.setHours(0,0,0,0);
+    if (d < today || d > maxDate) return false;
+    const dayName = DAY_NAMES[d.getDay()];
+    const dayCfg = workingHours[dayName] || {};
+    const closed = dayCfg.closed === true || dayCfg.enabled === false;
+    return !closed;
+  };
 
-    try {
-      // Capture patient lead
-      await storageEngine.capturePatientLead(patientData);
-      setStep(2);
-
-      // Set default date to tomorrow if not selected
-      if (!selectedDate) {
-        const tomorrow = new Date(today);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        setSelectedDate(formatDateForAPI(tomorrow));
+  useEffect(() => {
+    // Auto-pick first available date
+    if (selectedDate || !config) return;
+    for (let i = 0; i <= maxAdvanceDays; i++) {
+      const d = new Date(today);
+      d.setDate(d.getDate() + i);
+      if (isDateAllowed(d)) {
+        setSelectedDate(fmtApiDate(d));
+        setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+        break;
       }
-    } catch (err) {
-      setError(err.message || 'فشل في حفظ البيانات، يرجى المحاولة مرة أخرى');
-      console.error(err);
     }
+  }, [config, selectedDate, maxAdvanceDays, today]); // eslint-disable-line
+
+  useEffect(() => {
+    let mounted = true;
+    const loadSlots = async () => {
+      if (!selectedDate || !config) return;
+      setLoadingSlots(true);
+      setError('');
+      try {
+        const slots = await storageEngine.getAvailableSlots(selectedDate);
+        if (!mounted) return;
+        setAvailableSlots(Array.isArray(slots) ? slots : []);
+        // clear selected time if became unavailable
+        setSelectedTime((prev) => {
+          if (!prev) return prev;
+          const found = (slots || []).find(s => s.time === prev);
+          return found && found.available ? prev : '';
+        });
+      } catch (e) {
+        console.error(e);
+        if (mounted) {
+          setAvailableSlots([]);
+          setError(e.message || 'تعذر تحميل المواعيد المتاحة لهذا اليوم');
+        }
+      } finally {
+        if (mounted) setLoadingSlots(false);
+      }
+    };
+    loadSlots();
+    return () => { mounted = false; };
+  }, [selectedDate, config]);
+
+  const daysInGrid = useMemo(() => {
+    const year = currentMonth.getFullYear();
+    const month = currentMonth.getMonth();
+    const firstDay = new Date(year, month, 1);
+    const startOffset = firstDay.getDay(); // 0 sunday
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthDays = new Date(year, month, 0).getDate();
+    const cells = [];
+    for (let i = startOffset - 1; i >= 0; i--) {
+      const d = new Date(year, month - 1, prevMonthDays - i);
+      cells.push({ date: d, currentMonth: false });
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      cells.push({ date: new Date(year, month, day), currentMonth: true });
+    }
+    while (cells.length < 42) {
+      const last = cells[cells.length - 1].date;
+      const d = new Date(last);
+      d.setDate(d.getDate() + 1);
+      cells.push({ date: d, currentMonth: false });
+    }
+    return cells;
+  }, [currentMonth]);
+
+  const canGoPrevMonth = useMemo(() => {
+    const prev = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 0);
+    return prev >= new Date(today.getFullYear(), today.getMonth(), 1);
+  }, [currentMonth, today]);
+  const canGoNextMonth = useMemo(() => {
+    const next = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1);
+    return next <= new Date(maxDate.getFullYear(), maxDate.getMonth(), 1);
+  }, [currentMonth, maxDate]);
+
+  const validatePatient = () => {
+    const name = patientData.name.trim();
+    const phone = patientData.phone.replace(/[^0-9]/g, '');
+    const email = patientData.email.trim();
+    const parts = name.split(/\s+/).filter(Boolean);
+    if (parts.length < 3) return 'يرجى إدخال الاسم الثلاثي كاملًا (الاسم الأول + الأب + العائلة).';
+    if (!isValidEgyptPhone(phone)) return 'يرجى إدخال رقم موبايل مصري صحيح بصيغة 01xxxxxxxxx.';
+    if (!email || !isValidEmail(email)) return 'يرجى إدخال بريد إلكتروني صحيح.';
+    return '';
   };
 
-  // Handle date selection
-  const handleDateSelect = (day) => {
-    if (day.past || day.future) return;
-    setSelectedDate(formatDateForAPI(day.date));
-    setSelectedTime(''); // Reset time when date changes
-  };
-
-  // Handle time slot selection
-  const handleTimeSelect = (time) => {
-    setSelectedTime(time);
-  };
-
-  // Handle booking submission
-  const handleBookingSubmit = async (e) => {
+  const handlePatientSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    const msg = validatePatient();
+    if (msg) { setError(msg); return; }
     setSubmitting(true);
-
-    if (!selectedTime) {
-      setError('يرجى اختيار وقت للموعد');
-      setSubmitting(false);
-      return;
-    }
-
     try {
-      const newAppointment = await storageEngine.bookAppointment({
-        date: selectedDate,
-        time: selectedTime,
-        serviceId: selectedService,
-        doctorId: selectedDoctor,
-        notes: patientData.notes
+      await storageEngine.capturePatientLead({
+        ...patientData,
+        name: patientData.name.trim(),
+        phone: patientData.phone.replace(/[^0-9]/g, ''),
+        email: patientData.email.trim().toLowerCase(),
       });
-
-      setAppointment(newAppointment);
-      setStep(3);
-      setSuccess(true);
+      setStep(2);
     } catch (err) {
-      setError(err.message || 'فشل في حجز الموعد، يرجى المحاولة مرة أخرى');
       console.error(err);
+      setError(err.message || 'تعذر حفظ بيانات المريض. حاول مرة أخرى.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Reset booking
-  const handleReset = () => {
-    setStep(1);
-    setSelectedDate('');
-    setSelectedTime('');
-    setSelectedService('');
-    setSelectedDoctor('');
-    setAvailableSlots([]);
+  const handleConfirmBooking = async () => {
     setError('');
-    setSuccess(false);
-    setAppointment(null);
-  };
+    if (!selectedDate) { setError('يرجى اختيار يوم الحجز.'); return; }
+    if (!selectedTime) { setError('يرجى اختيار وقت الحجز.'); return; }
+    if (!bookingEnabled) { setError('الحجز الأونلاين مغلق حاليًا. يرجى التواصل مع العيادة.'); return; }
 
-  // Get month name in Arabic
-  const getMonthName = (date) => {
-    return date.toLocaleDateString('ar-SA', { month: 'long', year: 'numeric' });
-  };
+    setSubmitting(true);
+    try {
+      // ensure lead/patient exists (mandatory before confirm)
+      await storageEngine.capturePatientLead({
+        ...patientData,
+        name: patientData.name.trim(),
+        phone: patientData.phone.replace(/[^0-9]/g, ''),
+        email: patientData.email.trim().toLowerCase(),
+      });
 
-  // Navigation
-  const goToPrevMonth = () => {
-    setCurrentMonth(prev => {
-      const next = new Date(prev);
-      next.setMonth(next.getMonth() - 1);
-      return next;
-    });
-  };
-
-  const goToNextMonth = () => {
-    const next = new Date(currentMonth);
-    next.setMonth(next.getMonth() + 1);
-    if (next <= maxDate) {
-      setCurrentMonth(next);
+      const appointment = await storageEngine.bookAppointment({
+        date: selectedDate,
+        time: selectedTime,
+        serviceId: selectedService || '',
+        notes: patientData.notes || '',
+      });
+      setSuccessAppointment(appointment);
+      setStep(4);
+    } catch (err) {
+      console.error(err);
+      setError(err.message || 'حدث خطأ أثناء تأكيد الحجز. حاول مرة أخرى.');
+      // refresh slots in case of conflict
+      if (selectedDate) {
+        try {
+          const slots = await storageEngine.getAvailableSlots(selectedDate);
+          setAvailableSlots(Array.isArray(slots) ? slots : []);
+        } catch {}
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const days = getDaysInMonth(currentMonth);
-  const weekDays = ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'];
+  const clinicName = config?.clinicName || clinicInfo?.name || 'العيادة';
 
-  return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Progress Indicator */}
-      <div className="fixed top-0 left-0 right-0 z-40 bg-white/80 dark:bg-gray-900/80 backdrop-blur-sm border-b border-gray-200/50 dark:border-gray-700/50">
-        <div className="max-w-3xl mx-auto px-4">
-          <div className="flex items-center justify-between h-12">
-            <Link
-              to={`/clinic/${clinicInfo?.slug}`}
-              className="text-gray-600 dark:text-gray-400 hover:text-primary-600 dark:hover:text-gold-400"
-              aria-label="رجوع"
-            >
-              <ArrowLeft className="w-6 h-6" />
-            </Link>
-            <div className="flex items-center gap-2">
-              {[1, 2, 3].map((s) => (
-                <motion.div
-                  key={s}
-                  className="flex items-center gap-1"
-                >
-                  <motion.div
-                    className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all ${
-                      step >= s ? 'bg-primary-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-500'
-                    }`}
-                  >
-                    {step > s ? <CheckCircle className="w-5 h-5" /> : s}
-                  </motion.div>
-                  {s < 3 && (
-                    <motion.div
-                      className={`h-1 w-12 rounded transition-all ${
-                        step > s ? 'bg-primary-600' : 'bg-gray-200 dark:bg-gray-700'
-                      }`}
-                    />
-                  )}
-                </motion.div>
-              ))}
-            </div>
-            <div className="w-12" />
-          </div>
-          <div className="px-4 pb-3 text-center">
-            <p className="text-sm text-gray-600 dark:text-gray-400">
-              {step === 1 && 'معلومات المريض'}
-              {step === 2 && 'اختيار الموعد'}
-              {step === 3 && 'تأكيد الحجز'}
-            </p>
-          </div>
+  if (loadingConfig) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center px-4">
+        <div className="text-center">
+          <Loader2 className="w-10 h-10 animate-spin text-primary-600 mx-auto mb-3" />
+          <p className="text-gray-600 dark:text-gray-300">جارٍ تحميل بيانات الحجز...</p>
         </div>
       </div>
+    );
+  }
 
-      <main className="pt-20 pb-12 px-4">
-        <div className="max-w-3xl mx-auto">
-          {/* Step 1: Patient Information */}
-          {step === 1 && (
-            <motion.div
-              className="space-y-6"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4 }}
-            >
-              <div className="text-center mb-8">
-                <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-primary-100 to-gold-100 dark:from-primary-900/30 dark:to-gold-900/30 mb-4">
-                  <UserPlus className="w-8 h-8 text-primary-600 dark:text-gold-400" />
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+      <div className="max-w-5xl mx-auto px-4 py-6 md:py-10">
+        <div className="flex items-center justify-between gap-3 mb-6">
+          <div>
+            <Link to={`/clinic/${clinicInfo?.slug}`} className="inline-flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300 hover:text-primary-600 mb-2">
+              <ArrowRight className="w-4 h-4" /> العودة لصفحة العيادة
+            </Link>
+            <h1 className="text-2xl md:text-3xl font-bold">حجز موعد</h1>
+            <p className="text-gray-600 dark:text-gray-400 mt-1">{clinicName}</p>
+          </div>
+          <Link to={`/clinic/${clinicInfo?.slug}/dashboard`} className="btn-secondary px-4 py-2 text-sm">ملفي الطبي</Link>
+        </div>
+
+        {/* Steps */}
+        <div className="grid grid-cols-3 gap-2 mb-6">
+          {[
+            { n: 1, label: 'بيانات المريض' },
+            { n: 2, label: 'الموعد والخدمة' },
+            { n: 3, label: 'تأكيد الحجز' },
+          ].map((s) => {
+            const active = step === s.n || (step === 4 && s.n === 3);
+            const done = step > s.n || (step === 4 && s.n === 3);
+            return (
+              <div key={s.n} className={`rounded-xl border px-3 py-3 text-sm ${active ? 'border-primary-300 bg-primary-50 dark:bg-primary-900/10 dark:border-primary-800' : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900'}`}>
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${done ? 'bg-primary-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'}`}>{done ? '✓' : s.n}</span>
+                  <span className={active ? 'font-semibold text-primary-700 dark:text-primary-300' : 'text-gray-600 dark:text-gray-300'}>{s.label}</span>
                 </div>
-                <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">
-                  معلومات الحجز
-                </h1>
-                <p className="text-gray-600 dark:text-gray-400">
-                  يرجى إدخال بياناتك لحجز الموعد
-                </p>
               </div>
+            );
+          })}
+        </div>
 
-              {error && (
-                <motion.div
-                  className="flex items-center gap-3 p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-300"
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                >
-                  <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                  <span>{error}</span>
-                </motion.div>
-              )}
+        {error && (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 dark:bg-red-900/10 dark:border-red-900/40 p-4 text-red-700 dark:text-red-300 flex items-start gap-2">
+            <AlertCircle className="w-5 h-5 mt-0.5 flex-shrink-0" />
+            <p className="text-sm leading-6">{error}</p>
+          </div>
+        )}
 
-              <form onSubmit={handlePatientInfoSubmit} className="space-y-5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+        {!bookingEnabled && step !== 4 && (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 dark:bg-amber-900/10 dark:border-amber-900/40 p-4 text-amber-800 dark:text-amber-300 text-sm">
+            الحجز الأونلاين مغلق مؤقتًا من إعدادات العيادة. يمكنك التواصل مع العيادة مباشرة.
+          </div>
+        )}
+
+        <AnimatePresence mode="wait">
+          {step === 1 && (
+            <motion.div key="step1" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} className="card-surface p-5 md:p-6">
+              <div className="flex items-center gap-2 mb-1">
+                <User className="w-5 h-5 text-primary-600" />
+                <h2 className="text-xl font-bold">بيانات المريض</h2>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-400 mb-5">هذه البيانات مطلوبة لتأكيد الحجز وحفظها في ملفك لدى العيادة.</p>
+
+              <form onSubmit={handlePatientSubmit} className="space-y-4">
+                <div className="grid md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                      الاسم الكامل <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={patientData.name}
-                      onChange={(e) => setPatientData({ ...patientData, name: e.target.value })}
-                      className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                      placeholder="أحمد محمد علي"
-                      required
-                      autoComplete="name"
-                    />
+                    <label className="block text-sm font-medium mb-2">الاسم الثلاثي <span className="text-red-500">*</span></label>
+                    <input className="glass-input" value={patientData.name} onChange={(e) => setPatientData(p => ({ ...p, name: e.target.value }))} placeholder="مثال: أحمد محمد علي" required />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                      رقم الهاتف <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="tel"
-                      value={patientData.phone}
-                      onChange={(e) => setPatientData({ ...patientData, phone: e.target.value })}
-                      className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                      placeholder="05XXXXXXXX"
-                      required
-                      autoComplete="tel"
-                      dir="ltr"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                      البريد الإلكتروني
-                    </label>
-                    <input
-                      type="email"
-                      value={patientData.email}
-                      onChange={(e) => setPatientData({ ...patientData, email: e.target.value })}
-                      className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                      placeholder="ahmed@example.com"
-                      autoComplete="email"
-                      dir="ltr"
-                    />
+                    <label className="block text-sm font-medium mb-2">رقم الموبايل (مصر) <span className="text-red-500">*</span></label>
+                    <input className="glass-input" dir="ltr" value={patientData.phone} onChange={(e) => setPatientData(p => ({ ...p, phone: e.target.value }))} placeholder="01xxxxxxxxx" required />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                      الجنس
-                    </label>
-                    <select
-                      value={patientData.gender}
-                      onChange={(e) => setPatientData({ ...patientData, gender: e.target.value })}
-                      className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                    >
-                      <option value="">اختر الجنس</option>
-                      <option value="male">ذكر</option>
-                      <option value="female">أنثى</option>
-                    </select>
+                    <label className="block text-sm font-medium mb-2">البريد الإلكتروني <span className="text-red-500">*</span></label>
+                    <input type="email" className="glass-input" dir="ltr" value={patientData.email} onChange={(e) => setPatientData(p => ({ ...p, email: e.target.value }))} placeholder="name@example.com" required />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm font-medium mb-2">النوع (اختياري)</label>
+                      <select className="glass-input" value={patientData.gender} onChange={(e) => setPatientData(p => ({ ...p, gender: e.target.value }))}>
+                        <option value="">اختر</option>
+                        <option value="male">ذكر</option>
+                        <option value="female">أنثى</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium mb-2">السن (اختياري)</label>
+                      <input type="number" min="1" max="120" className="glass-input" value={patientData.age} onChange={(e) => setPatientData(p => ({ ...p, age: e.target.value }))} placeholder="مثال: 28" />
+                    </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                      تاريخ الميلاد
-                    </label>
-                    <input
-                      type="date"
-                      value={patientData.dateOfBirth}
-                      onChange={(e) => setPatientData({ ...patientData, dateOfBirth: e.target.value })}
-                      className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                      max={new Date().toISOString().split('T')[0]}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                      المنطقة/الحي
-                    </label>
-                    <input
-                      type="text"
-                      value={patientData.area}
-                      onChange={(e) => setPatientData({ ...patientData, area: e.target.value })}
-                      className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                      placeholder="مثال: النسيم، الملز، العليا"
-                    />
-                  </div>
+                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-800 p-3 text-xs text-gray-600 dark:text-gray-300 flex items-start gap-2">
+                  <Shield className="w-4 h-4 mt-0.5 text-primary-600 flex-shrink-0" />
+                  <p>بالمتابعة، سيتم حفظ بياناتك لدى {clinicName} لاستخدامها في التواصل وتأكيد الحجز وإدارة ملفك الطبي.</p>
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    ملاحظات إضافية
-                  </label>
-                  <textarea
-                    value={patientData.notes}
-                    onChange={(e) => setPatientData({ ...patientData, notes: e.target.value })}
-                    rows={3}
-                    className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all resize-none"
-                    placeholder="أي معلومات إضافية تود مشاركتها مع الطبيب..."
-                  />
+                <div className="flex justify-end">
+                  <button type="submit" disabled={submitting} className="btn-primary px-6 py-3 disabled:opacity-50">
+                    {submitting ? <Loader2 className="w-5 h-5 animate-spin" /> : 'متابعة لاختيار الموعد'}
+                  </button>
                 </div>
-
-                <div className="flex items-center gap-3 p-4 bg-primary-50 dark:bg-primary-900/30 border border-primary-200 dark:border-primary-800 rounded-xl">
-                  <Shield className="w-5 h-5 text-primary-600 dark:text-gold-400 flex-shrink-0" />
-                  <p className="text-sm text-primary-700 dark:text-gold-300">
-                    بياناتك محمية ولا يتم مشاركتها مع طرف ثالث. سيتم استخدامها فقط لحجز الموعد والتواصل الطبي.
-                  </p>
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-4 bg-gradient-to-r from-primary-600 to-gold-500 text-white rounded-xl font-bold text-lg hover:from-primary-700 hover:to-gold-600 transition-all shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
-                >
-                  المتابعة لاختيار الموعد
-                  <ChevronRight className="w-5 h-5 inline-block ml-2" />
-                </button>
               </form>
             </motion.div>
           )}
 
-          {/* Step 2: Date & Time Selection */}
           {step === 2 && (
-            <motion.div
-              className="space-y-6"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4 }}
-            >
-              <div className="text-center mb-4">
-                <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">
-                  اختر موعدك
-                </h1>
-                <p className="text-gray-600 dark:text-gray-400">
-                  المواعيد المتاحة لل الأيام القادمة
-                </p>
-              </div>
-
-              {/* Service & Doctor Selection */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 mb-6">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    الخدمة المطلوبة
-                  </label>
-                  <select
-                    value={selectedService}
-                    onChange={(e) => setSelectedService(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                  >
-                    <option value="">اختر الخدمة (اختياري)</option>
-                    {(effectiveConfig.services || []).map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    الطبيب المفضل
-                  </label>
-                  <select
-                    value={selectedDoctor}
-                    onChange={(e) => setSelectedDoctor(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-                  >
-                    <option value="">أي طبيب متاح</option>
-                    {(effectiveConfig.doctors || []).map((d) => (
-                      <option key={d.id} value={d.id}>{d.name} - {d.specialty}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Calendar */}
-              <div className="glass-strong p-6 rounded-2xl border border-gray-200/50 dark:border-gray-700/50">
-                {/* Month Navigation */}
-                <div className="flex items-center justify-between mb-6">
-                  <button
-                    onClick={goToPrevMonth}
-                    disabled={currentMonth.getMonth() === today.getMonth() && currentMonth.getFullYear() === today.getFullYear()}
-                    className="p-2 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    aria-label="الشهر السابق"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                  <h2 className="text-xl font-bold text-gray-900 dark:text-white text-center">
-                    {getMonthName(currentMonth)}
-                  </h2>
-                  <button
-                    onClick={goToNextMonth}
-                    disabled={currentMonth.getMonth() === maxDate.getMonth() && currentMonth.getFullYear() === maxDate.getFullYear()}
-                    className="p-2 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    ariaLabel="الشهر التالي"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                </div>
-
-                {/* Week Days */}
-                <div className="grid grid-cols-7 gap-1 mb-2">
-                  {weekDays.map((day) => (
-                    <div key={day} className="text-center text-xs font-medium text-gray-500 dark:text-gray-400 py-2">
-                      {day}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Days Grid */}
-                <div className="grid grid-cols-7 gap-1" ref={calendarRef}>
-                  {days.map((day, index) => (
-                    <button
-                      key={index}
-                      onClick={() => handleDateSelect(day)}
-                      disabled={day.past || day.future}
-                      className={`aspect-square rounded-xl text-sm font-medium transition-all duration-200 ${
-                        !day.currentMonth
-                          ? 'text-gray-300 dark:text-gray-600'
-                          : day.past
-                          ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
-                          : day.future
-                          ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
-                          : day.today
-                          ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-600 dark:text-gold-400'
-                          : day.selected
-                          ? 'bg-primary-600 text-white shadow-lg'
-                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
-                      }`}
-                      aria-label={day.date.toLocaleDateString('ar-SA')}
-                      aria-selected={day.selected}
-                      aria-disabled={day.past || day.future}
-                    >
-                      {day.date.getDate()}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Selected Date Display */}
-              {selectedDate && (
-                <motion.div
-                  className="flex items-center justify-between p-4 bg-primary-50 dark:bg-primary-900/30 border border-primary-200 dark:border-primary-800 rounded-xl"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                >
-                  <div className="flex items-center gap-3">
-                    <Calendar className="w-6 h-6 text-primary-600 dark:text-gold-400" />
-                    <div>
-                      <p className="font-medium text-gray-900 dark:text-white">
-                        {formatDateForDisplay(selectedDate)}
-                      </p>
-                      <p className="text-sm text-gray-600 dark:text-gray-400">
-                        الموعد المحدد
-                      </p>
-                    </div>
+            <motion.div key="step2" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} className="grid lg:grid-cols-5 gap-4">
+              <div className="lg:col-span-3 card-surface p-5 md:p-6">
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <div className="flex items-center gap-2">
+                    <CalendarDays className="w-5 h-5 text-primary-600" />
+                    <h2 className="text-xl font-bold">اختر اليوم والوقت</h2>
                   </div>
-                  <button
-                    onClick={() => setSelectedDate('')}
-                    className="text-sm text-primary-600 dark:text-gold-400 hover:underline"
-                  >
-                    تغيير
-                  </button>
-                </motion.div>
-              )}
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => canGoPrevMonth && setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1))} disabled={!canGoPrevMonth} className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 disabled:opacity-40"><ChevronRight className="w-4 h-4" /></button>
+                    <span className="text-sm font-medium min-w-[120px] text-center">{currentMonth.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' })}</span>
+                    <button type="button" onClick={() => canGoNextMonth && setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1))} disabled={!canGoNextMonth} className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 disabled:opacity-40"><ChevronLeft className="w-4 h-4" /></button>
+                  </div>
+                </div>
 
-              {/* Time Slots */}
-              {selectedDate && (
-                <div>
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                    <Clock className="w-5 h-5 text-primary-600 dark:text-gold-400" />
-                    الأوقات المتاحة
-                  </h3>
-                  {loadingSlots ? (
-                    <div className="flex items-center justify-center py-12">
-                      <Loader2 className="w-8 h-8 text-primary-600 dark:text-gold-400 animate-spin" />
-                    </div>
+                <div className="grid grid-cols-7 gap-1 text-center text-xs text-gray-500 mb-2">
+                  {['أحد','اثنين','ثلاثاء','أربعاء','خميس','جمعة','سبت'].map(d => <div key={d} className="py-2">{d}</div>)}
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {daysInGrid.map((cell, idx) => {
+                    const d = new Date(cell.date); d.setHours(0,0,0,0);
+                    const api = fmtApiDate(d);
+                    const allowed = isDateAllowed(d);
+                    const isSelected = selectedDate === api;
+                    const isToday = fmtApiDate(today) === api;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={!allowed}
+                        onClick={() => { setSelectedDate(api); setSelectedTime(''); }}
+                        className={`h-10 rounded-lg text-sm border transition-colors ${
+                          isSelected ? 'bg-primary-600 text-white border-primary-600' :
+                          allowed ? 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-primary-300' :
+                          'bg-gray-50 dark:bg-gray-900/40 border-transparent text-gray-300 dark:text-gray-700 cursor-not-allowed'
+                        } ${!cell.currentMonth ? 'opacity-60' : ''} ${isToday && !isSelected ? 'ring-1 ring-primary-300' : ''}`}
+                      >
+                        {d.getDate()}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-6">
+                  <div className="flex items-center justify-between gap-3 mb-3">
+                    <h3 className="font-semibold flex items-center gap-2"><Clock className="w-4 h-4 text-primary-600" /> المواعيد المتاحة</h3>
+                    <span className="text-xs text-gray-500 dark:text-gray-400">مدة الكشف: {slotDuration} دقيقة</span>
+                  </div>
+
+                  {!selectedDate ? (
+                    <div className="text-sm text-gray-500 dark:text-gray-400 p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50">اختر يومًا أولاً لعرض المواعيد المتاحة.</div>
+                  ) : loadingSlots ? (
+                    <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50 text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> جارٍ تحميل المواعيد...</div>
                   ) : availableSlots.length === 0 ? (
-                    <motion.div
-                      className="text-center py-12"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                    >
-                      <Clock className="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4" />
-                      <h4 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
-                        لا توجد مواعيد متاحة
-                      </h4>
-                      <p className="text-gray-600 dark:text-gray-400">
-                        جميع المواعيد محجوزة لهذا اليوم، يرجى اختيار يوم آخر
-                      </p>
-                    </motion.div>
+                    <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-900/30 text-sm text-amber-800 dark:text-amber-300">لا توجد مواعيد متاحة في هذا اليوم. جرّب يومًا آخر.</div>
                   ) : (
-                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
-                      {availableSlots.map((slot) => (
-                        <button
-                          key={slot.time}
-                          onClick={() => handleTimeSelect(slot.time)}
-                          disabled={!slot.available}
-                          className={`px-4 py-3 rounded-xl font-medium text-sm transition-all duration-200 ${
-                            !slot.available
-                              ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed line-through'
-                              : selectedTime === slot.time
-                              ? 'bg-primary-600 text-white shadow-lg'
-                              : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-600 hover:border-primary-500 dark:hover:border-gold-500 hover:shadow-md'
-                          }`}
-                          aria-selected={selectedTime === slot.time}
-                          aria-disabled={!slot.available}
-                        >
-                          {slot.time}
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                      {availableSlots.map((slot) => {
+                        const selected = selectedTime === slot.time;
+                        return (
+                          <button
+                            key={slot.time}
+                            type="button"
+                            disabled={!slot.available}
+                            onClick={() => setSelectedTime(slot.time)}
+                            className={`px-2 py-2.5 rounded-lg text-sm border transition-colors ${
+                              selected ? 'bg-primary-600 text-white border-primary-600' :
+                              slot.available ? 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-primary-300' :
+                              'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 cursor-not-allowed line-through'
+                            }`}
+                            title={slot.available ? 'متاح' : 'محجوز'}
+                          >
+                            {fmtTimeAr(slot.time)}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-              )}
-
-              {/* Navigation Buttons */}
-              <div className="flex gap-4 pt-4">
-                <button
-                  onClick={() => setStep(1)}
-                  className="flex-1 py-4 px-6 border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-300 rounded-xl font-medium hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-                >
-                  <ArrowLeft className="w-5 h-5 inline-block ml-1" />
-                  رجوع
-                </button>
-                <button
-                  onClick={handleBookingSubmit}
-                  disabled={!selectedDate || !selectedTime}
-                  className="flex-1 py-4 px-6 bg-gradient-to-r from-primary-600 to-gold-500 text-white rounded-xl font-bold hover:from-primary-700 hover:to-gold-600 transition-all shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  تأكيد الحجز
-                  <ChevronRight className="w-5 h-5 inline-block ml-2" />
-                </button>
               </div>
-            </motion.div>
-          )}
 
-          {/* Step 3: Confirmation */}
-          {step === 3 && (
-            <motion.div
-              className="space-y-6 text-center"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4 }}
-            >
-              <motion.div
-                className="inline-flex items-center justify-center w-24 h-24 rounded-full bg-green-100 dark:bg-green-900/30 mb-6"
-                initial={{ scale: 0 }}
-                animate={{ scale: 1 }}
-                transition={{ type: 'spring', stiffness: 200, damping: 15 }}
-              >
-                <CheckCircle className="w-12 h-12 text-green-600 dark:text-green-400" />
-              </motion.div>
+              <div className="lg:col-span-2 space-y-4">
+                <div className="card-surface p-5">
+                  <h3 className="font-semibold mb-3 flex items-center gap-2"><Stethoscope className="w-4 h-4 text-primary-600" /> الخدمة (اختياري)</h3>
+                  <select className="glass-input" value={selectedService} onChange={(e) => setSelectedService(e.target.value)}>
+                    <option value="">حجز عام / كشف</option>
+                    {services.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name || s.title || 'خدمة'}{s.price ? ` - ${s.price} ج.م` : ''}</option>
+                    ))}
+                  </select>
+                  {selectedServiceObj && (
+                    <div className="mt-3 text-sm text-gray-600 dark:text-gray-300 space-y-1">
+                      {selectedServiceObj.description && <p>{selectedServiceObj.description}</p>}
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        {selectedServiceObj.duration && <span className="px-2 py-1 rounded bg-gray-100 dark:bg-gray-800">المدة: {selectedServiceObj.duration} دقيقة</span>}
+                        {selectedServiceObj.price !== '' && selectedServiceObj.price !== undefined && <span className="px-2 py-1 rounded bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300">السعر: {selectedServiceObj.price} ج.م</span>}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
-              <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">
-                تم حجز موعدك بنجاح!
-              </h1>
-              <p className="text-gray-600 dark:text-gray-400 mb-8">
-                {effectiveConfig.booking?.confirmationMessage || 'تم حجز موعدك بنجاح! سنتواصل معك للتأكيد.'}
-              </p>
+                <div className="card-surface p-5">
+                  <h3 className="font-semibold mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-primary-600" /> ملاحظة للطبيب (اختياري)</h3>
+                  <textarea className="glass-input min-h-[100px]" value={patientData.notes} onChange={(e) => setPatientData(p => ({ ...p, notes: e.target.value }))} placeholder="اكتب أي ملاحظة أو شكوى مختصرة..." />
+                </div>
 
-              {/* Appointment Details Card */}
-              {appointment && (
-                <div className="glass-strong p-6 rounded-2xl border border-gray-200/50 dark:border-gray-700/50 text-right">
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                    <CalendarDays className="w-5 h-5 text-primary-600 dark:text-gold-400" />
-                    تفاصيل الموعد
-                  </h3>
-                  <div className="space-y-3">
-                    <AppointmentDetailRow label="العيادة" value={clinicInfo?.name} />
-                    <AppointmentDetailRow label="التاريخ" value={formatDateForDisplay(appointment.date)} />
-                    <AppointmentDetailRow label="الوقت" value={appointment.time} />
-                    {appointment.serviceName && (
-                      <AppointmentDetailRow label="الخدمة" value={appointment.serviceName} />
-                    )}
-                    {appointment.doctorName && (
-                      <AppointmentDetailRow label="الطبيب" value={appointment.doctorName} />
-                    )}
-                    <AppointmentDetailRow label="رقم الحجز" value={appointment.id.slice(-8).toUpperCase()} />
+                <div className="card-surface p-5 bg-primary-50/50 dark:bg-primary-900/10 border-primary-100 dark:border-primary-900/30">
+                  <h3 className="font-semibold mb-3">ملخص الحجز</h3>
+                  <div className="space-y-2 text-sm">
+                    <p><span className="text-gray-500">الاسم:</span> <span className="font-medium">{patientData.name || '-'}</span></p>
+                    <p><span className="text-gray-500">الهاتف:</span> <span className="font-medium" dir="ltr">{patientData.phone || '-'}</span></p>
+                    <p><span className="text-gray-500">اليوم:</span> <span className="font-medium">{selectedDate ? fmtDateAr(selectedDate) : 'لم يتم الاختيار'}</span></p>
+                    <p><span className="text-gray-500">الوقت:</span> <span className="font-medium">{selectedTime ? fmtTimeAr(selectedTime) : 'لم يتم الاختيار'}</span></p>
+                    <p><span className="text-gray-500">الخدمة:</span> <span className="font-medium">{selectedServiceObj ? (selectedServiceObj.name || selectedServiceObj.title) : 'حجز عام / كشف'}</span></p>
                   </div>
                 </div>
-              )}
 
-              {/* Patient Info Summary */}
-              <div className="glass-strong p-6 rounded-2xl border border-gray-200/50 dark:border-gray-700/50 text-right">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                  <User className="w-5 h-5 text-primary-600 dark:text-gold-400" />
-                  بيانات المريض
-                </h3>
-                <div className="space-y-2">
-                  <AppointmentDetailRow label="الاسم" value={patientData.name} />
-                  <AppointmentDetailRow label="الهاتف" value={patientData.phone} />
-                  {patientData.email && <AppointmentDetailRow label="البريد" value={patientData.email} />}
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-4">
-                <Link
-                  to={`/clinic/${clinicInfo?.slug}/dashboard`}
-                  className="flex-1 py-4 px-6 bg-gradient-to-r from-primary-600 to-gold-500 text-white rounded-xl font-bold hover:from-primary-700 hover:to-gold-600 transition-all shadow-lg text-center"
-                >
-                  الانتقال للوحة التحكم
-                </Link>
-                <button
-                  onClick={handleReset}
-                  className="flex-1 py-4 px-6 border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-300 rounded-xl font-medium hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-                >
-                  حجز موعد آخر
-                </button>
-              </div>
-
-              <div className="flex items-center justify-center gap-4 text-sm text-gray-600 dark:text-gray-400">
-                <div className="flex items-center gap-1">
-                  <Star className="w-4 h-4 fill-current text-gold-400" />
-                  <span>سيتم إرسال تذكير قبل الموعد بـ 24 ساعة</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <Shield className="w-4 h-4 text-primary-600 dark:text-gold-400" />
-                  <span>يمكنك إلغاء أو تعديل الموعد من لوحة التحكم</span>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setStep(1)} className="btn-secondary px-4 py-3">رجوع</button>
+                  <button type="button" onClick={() => { if (!selectedDate || !selectedTime) { setError('يرجى اختيار اليوم والوقت أولاً.'); return; } setError(''); setStep(3); }} className="btn-primary flex-1 py-3 justify-center">متابعة للتأكيد</button>
                 </div>
               </div>
             </motion.div>
           )}
-        </div>
-      </main>
+
+          {step === 3 && (
+            <motion.div key="step3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} className="card-surface p-5 md:p-6 max-w-3xl mx-auto">
+              <div className="flex items-center gap-2 mb-1">
+                <CheckCircle className="w-5 h-5 text-primary-600" />
+                <h2 className="text-xl font-bold">تأكيد الحجز</h2>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-400 mb-5">راجع بيانات الحجز قبل التأكيد. سيتم إرسال الطلب للعيادة بحالة "قيد الانتظار".</p>
+
+              <div className="grid md:grid-cols-2 gap-4 mb-5">
+                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-800 p-4 space-y-2 text-sm">
+                  <h3 className="font-semibold mb-2">بيانات المريض</h3>
+                  <p><span className="text-gray-500">الاسم:</span> {patientData.name}</p>
+                  <p><span className="text-gray-500">الهاتف:</span> <span dir="ltr">{patientData.phone}</span></p>
+                  <p><span className="text-gray-500">البريد:</span> <span dir="ltr">{patientData.email}</span></p>
+                  {(patientData.gender || patientData.age) && <p><span className="text-gray-500">بيانات إضافية:</span> {patientData.gender === 'male' ? 'ذكر' : patientData.gender === 'female' ? 'أنثى' : ''}{patientData.gender && patientData.age ? ' - ' : ''}{patientData.age ? `${patientData.age} سنة` : ''}</p>}
+                </div>
+                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-800 p-4 space-y-2 text-sm">
+                  <h3 className="font-semibold mb-2">تفاصيل الموعد</h3>
+                  <p><span className="text-gray-500">العيادة:</span> {clinicName}</p>
+                  <p><span className="text-gray-500">التاريخ:</span> {fmtDateAr(selectedDate)}</p>
+                  <p><span className="text-gray-500">الوقت:</span> {fmtTimeAr(selectedTime)}</p>
+                  <p><span className="text-gray-500">الخدمة:</span> {selectedServiceObj ? (selectedServiceObj.name || selectedServiceObj.title) : 'حجز عام / كشف'}</p>
+                  {selectedServiceObj?.price !== '' && selectedServiceObj?.price !== undefined && <p><span className="text-gray-500">السعر:</span> {selectedServiceObj.price} ج.م</p>}
+                </div>
+              </div>
+
+              {patientData.notes && (
+                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-800 p-4 mb-5 text-sm">
+                  <p className="text-gray-500 mb-1">ملاحظة للمريض/الطبيب:</p>
+                  <p className="whitespace-pre-line">{patientData.notes}</p>
+                </div>
+              )}
+
+              <div className="flex gap-2 justify-end">
+                <button type="button" onClick={() => setStep(2)} className="btn-secondary px-5 py-3" disabled={submitting}>تعديل الموعد</button>
+                <button type="button" onClick={handleConfirmBooking} className="btn-primary px-6 py-3 disabled:opacity-50" disabled={submitting || !bookingEnabled}>
+                  {submitting ? <><Loader2 className="w-5 h-5 animate-spin ml-2" /> جارٍ تأكيد الحجز...</> : 'تأكيد الحجز الآن'}
+                </button>
+              </div>
+            </motion.div>
+          )}
+
+          {step === 4 && successAppointment && (
+            <motion.div key="step4" initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} className="card-surface p-6 md:p-8 max-w-2xl mx-auto text-center">
+              <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/20 text-green-600 flex items-center justify-center mx-auto mb-4">
+                <CheckCircle className="w-8 h-8" />
+              </div>
+              <h2 className="text-2xl font-bold mb-2">تم استلام طلب الحجز بنجاح</h2>
+              <p className="text-gray-600 dark:text-gray-400 mb-6">تم حفظ الموعد في نظام العيادة بحالة "قيد الانتظار" وسيتم التواصل معك للتأكيد.</p>
+
+              <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/40 p-5 text-right mb-6 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-gray-500 flex items-center gap-2"><Hash className="w-4 h-4" /> رقم مرجعي</span>
+                  <span className="font-mono font-bold text-primary-700 dark:text-primary-300" dir="ltr">{successAppointment.id}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-gray-500">التاريخ</span>
+                  <span className="font-medium">{fmtDateAr(successAppointment.date)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-gray-500">الوقت</span>
+                  <span className="font-medium">{fmtTimeAr(successAppointment.time)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-gray-500">الخدمة</span>
+                  <span className="font-medium">{successAppointment.serviceName || 'حجز عام / كشف'}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-gray-500">الحالة</span>
+                  <span className="px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-xs font-semibold">قيد الانتظار</span>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                <Link to={`/clinic/${clinicInfo?.slug}/dashboard`} className="btn-primary px-6 py-3 justify-center">متابعة مواعيدي</Link>
+                <Link to={`/clinic/${clinicInfo?.slug}`} className="btn-secondary px-6 py-3 justify-center">العودة للصفحة الرئيسية</Link>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }
-
-function AppointmentDetailRow({ label, value }) {
-  return (
-    <div className="flex items-center justify-between py-2 border-b border-gray-100 dark:border-gray-800 last:border-0">
-      <span className="text-gray-600 dark:text-gray-400">{label}</span>
-      <span className="font-medium text-gray-900 dark:text-white">{value}</span>
-    </div>
-  );
-}
-
-export default BookingPage;
