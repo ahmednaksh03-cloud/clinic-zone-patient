@@ -1,0 +1,696 @@
+import { initializeApp } from 'firebase/app';
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where, orderBy, limit, onSnapshot, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+
+// Firebase configuration from environment variables
+const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID
+};
+
+// Initialize Firebase App
+let app = null;
+let db = null;
+let auth = null;
+let isInitialized = false;
+
+/**
+ * Initialize Firebase app and services
+ */
+export const initializeFirebase = () => {
+  if (isInitialized) return { app, db, auth };
+
+  try {
+    app = initializeApp(firebaseConfig);
+    db = getFirestore(app);
+    auth = getAuth(app);
+    isInitialized = true;
+    console.log('Firebase initialized successfully (Patient Portal)');
+    return { app, db, auth };
+  } catch (error) {
+    console.error('Firebase initialization failed:', error);
+    throw error;
+  }
+};
+
+/**
+ * Sign in anonymously for public access
+ */
+export const signInAnonymouslyUser = async () => {
+  if (!auth) initializeFirebase();
+  try {
+    const result = await signInAnonymously(auth);
+    return result.user;
+  } catch (error) {
+    console.error('Anonymous sign-in failed:', error);
+    throw error;
+  }
+};
+
+/**
+ * Best-effort anonymous sign-in for public reads.
+ * Unlike signInAnonymouslyUser, this NEVER throws: if Anonymous Auth is
+ * disabled in the Firebase Console (or sign-in fails for any reason), it
+ * logs a warning and returns null so callers can continue reading from
+ * Firestore whenever the security rules allow public access.
+ */
+let anonymousAuthInFlight = null;
+export const ensureAnonymousAuth = async () => {
+  if (!auth) {
+    try {
+      initializeFirebase();
+    } catch (error) {
+      console.warn('[auth] Firebase init failed — continuing without anonymous auth:', error?.code || error);
+      return null;
+    }
+  }
+
+  // Already signed in (from this or a previous call)
+  if (auth?.currentUser) return auth.currentUser;
+
+  // Share one in-flight attempt between concurrent callers; a failure is not
+  // cached, so a later call retries (e.g. after enabling Anonymous Auth).
+  if (!anonymousAuthInFlight) {
+    anonymousAuthInFlight = (async () => {
+      try {
+        const result = await signInAnonymously(auth);
+        return result.user;
+      } catch (error) {
+        console.warn('[auth] Anonymous sign-in unavailable — continuing with public rules:', error?.code || error);
+        return null;
+      } finally {
+        anonymousAuthInFlight = null;
+      }
+    })();
+  }
+  return anonymousAuthInFlight;
+};
+
+/**
+ * Listen to auth state changes
+ */
+export const onAuthStateChangedListener = (callback) => {
+  if (!auth) initializeFirebase();
+  return onAuthStateChanged(auth, callback);
+};
+
+/**
+ * Get Firestore instance
+ */
+export const getFirestoreInstance = () => {
+  if (!db) initializeFirebase();
+  return db;
+};
+
+/**
+ * Collection references for the specified collections
+ */
+export const COLLECTIONS = {
+  CLINICS: 'clinics',
+  SUBSCRIPTIONS: 'subscriptions',
+  SUBSCRIPTION_PLANS: 'subscriptionPlans',
+  ADDONS: 'addons',
+  ADDON_REQUESTS: 'addonRequests',
+  ADDON_ACTIVATIONS: 'addonActivations',
+  TRANSACTIONS: 'transactions',
+  PAYMENTS: 'payments',
+  INVOICES: 'invoices',
+  APPOINTMENTS: 'appointments',
+  PATIENTS: 'patients',
+  MARKETING_LEADS: 'marketingLeads',
+  MESSAGES: 'messages',
+  SUPPORT_CHATS: 'supportChats',
+  PLATFORM_SETTINGS: 'platformSettings',
+  SYSTEM_SETTINGS: 'systemSettings',
+  ADMIN_NOTIFICATIONS: 'adminNotifications',
+  CLINIC_NOTIFICATIONS: 'clinicNotifications',
+  MEDICAL_RECORDS: 'medicalRecords',
+  PRESCRIPTIONS: 'prescriptions',
+  WHATSAPP_TEMPLATES: 'whatsappTemplates',
+  PATIENT_PORTAL_CONFIG: 'patientPortalConfig',
+  PATIENT_REVIEWS: 'patientReviews'
+};
+
+/**
+ * Generic CRUD operations
+ */
+
+// Create or update a document
+export const setDocument = async (collectionName, docId, data) => {
+  const firestore = getFirestoreInstance();
+  const docRef = doc(firestore, collectionName, String(docId));
+  await setDoc(docRef, {
+    ...data,
+    updatedAt: serverTimestamp(),
+    createdAt: data.createdAt || serverTimestamp()
+  });
+  return String(docId);
+};
+
+// Merge data into a document (creates if missing)
+export const mergeDocument = async (collectionName, docId, data) => {
+  const firestore = getFirestoreInstance();
+  const docRef = doc(firestore, collectionName, String(docId));
+  await setDoc(docRef, {
+    ...data,
+    updatedAt: serverTimestamp()
+  }, { merge: true });
+  return String(docId);
+};
+
+// Get a single document
+export const getDocument = async (collectionName, docId) => {
+  const firestore = getFirestoreInstance();
+  const docRef = doc(firestore, collectionName, String(docId));
+  const docSnap = await getDoc(docRef);
+  if (docSnap.exists()) {
+    return { id: docSnap.id, ...docSnap.data() };
+  }
+  return null;
+};
+
+// Get all documents in a collection with optional query constraints
+export const getDocuments = async (collectionName, constraints = []) => {
+  const firestore = getFirestoreInstance();
+  const colRef = collection(firestore, collectionName);
+  const q = query(colRef, ...constraints);
+  const querySnapshot = await getDocs(q);
+  return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+};
+
+// Update a document
+export const updateDocument = async (collectionName, docId, data) => {
+  const firestore = getFirestoreInstance();
+  const docRef = doc(firestore, collectionName, String(docId));
+  await updateDoc(docRef, {
+    ...data,
+    updatedAt: serverTimestamp()
+  });
+  return String(docId);
+};
+
+// Delete a document
+export const deleteDocument = async (collectionName, docId) => {
+  const firestore = getFirestoreInstance();
+  const docRef = doc(firestore, collectionName, String(docId));
+  await deleteDoc(docRef);
+  return true;
+};
+
+/**
+ * Real-time listeners (onSnapshot) for collections
+ */
+
+// Listen to a single document changes
+export const onDocumentSnapshot = (collectionName, docId, callback) => {
+  const firestore = getFirestoreInstance();
+  const docRef = doc(firestore, collectionName, String(docId));
+  return onSnapshot(docRef, (docSnap) => {
+    if (docSnap.exists()) {
+      callback({ id: docSnap.id, ...docSnap.data() });
+    } else {
+      callback(null);
+    }
+  }, (error) => {
+    console.error(`Error listening to document ${collectionName}/${docId}:`, error);
+    callback(null);
+  });
+};
+
+// Listen to a collection with optional query constraints
+export const onCollectionSnapshot = (collectionName, callback, constraints = []) => {
+  const firestore = getFirestoreInstance();
+  const colRef = collection(firestore, collectionName);
+  const q = query(colRef, ...constraints);
+  return onSnapshot(q, (querySnapshot) => {
+    const docs = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    callback(docs);
+  }, (error) => {
+    console.error(`Error listening to collection ${collectionName}:`, error);
+    callback([]);
+  });
+};
+
+/**
+ * Batch operations for multiple writes
+ */
+export const batchWrite = async (operations) => {
+  const firestore = getFirestoreInstance();
+  const batch = writeBatch(firestore);
+
+  operations.forEach(({ type, collectionName, docId, data }) => {
+    const docRef = doc(firestore, collectionName, String(docId));
+    switch (type) {
+      case 'set':
+        batch.set(docRef, { ...data, updatedAt: serverTimestamp(), createdAt: data.createdAt || serverTimestamp() });
+        break;
+      case 'update':
+        batch.update(docRef, { ...data, updatedAt: serverTimestamp() });
+        break;
+      case 'delete':
+        batch.delete(docRef);
+        break;
+    }
+  });
+
+  await batch.commit();
+  return true;
+};
+
+/**
+ * Query helpers
+ */
+
+// Query by field equality
+export const queryWhere = (field, operator, value) => where(field, operator, value);
+
+// Query order by
+export const queryOrderBy = (field, direction = 'asc') => orderBy(field, direction);
+
+// Query limit
+export const queryLimit = (limitCount) => limit(limitCount);
+
+/**
+ * Helper to convert Firestore timestamp to milliseconds for safe sorting
+ * Handles both Firestore Timestamp objects and ISO strings
+ */
+export const toMillis = (value) => {
+  if (!value) return 0;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') return value;
+  if (value && typeof value === 'object' && typeof value.toDate === 'function') {
+    return value.toDate().getTime();
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+  return 0;
+};
+
+/**
+ * Normalize a clinic identifier for flexible matching:
+ * accepts "1797025466533", "clinic-1797025466533" or "clinic_1797025466533"
+ * and returns { raw, bare, prefixed } where bare has no clinic- prefix.
+ */
+const normalizeClinicIdentifier = (value) => {
+  const raw = String(value || '').trim();
+  const bare = raw.replace(/^clinic[-_]/i, '');
+  return { raw, bare, prefixed: `clinic-${bare}` };
+};
+
+/**
+ * Resolve a public, non-sensitive clinic summary by id or slug.
+ * Matches the document id, the slug field, or either one with/without the
+ * "clinic-" prefix. Fetches at most one document and returns ONLY
+ * { id, slug, name } — never PINs or any other clinic data.
+ */
+export const getPublicClinicSummary = async (identifier) => {
+  const { raw, bare } = normalizeClinicIdentifier(identifier);
+  if (!raw) return null;
+
+  const firestore = getFirestoreInstance();
+
+  // 1. Direct document-id lookup (clinic ids are numeric timestamps stored as doc ids)
+  const candidates = [raw, bare, ...(/\d+$/.test(raw) ? [raw.match(/(\d+)$/)[1]] : [])]
+    .filter(Boolean)
+    .filter((value, index, arr) => arr.indexOf(value) === index);
+  for (const candidate of candidates) {
+    try {
+      const snap = await getDoc(doc(firestore, COLLECTIONS.CLINICS, String(candidate)));
+      if (snap.exists()) {
+        const data = snap.data() || {};
+        return { id: snap.id, slug: data.slug ?? null, name: data.name ?? null };
+      }
+    } catch (e) {
+      console.warn('[clinicsApi] Direct id lookup failed for', candidate, e?.code || e);
+    }
+  }
+
+  // 2. Internal numeric id field lookup — some clinics created in the
+  //    super-admin carry a numeric `id` field inside the document itself,
+  //    so query both Number(bare) and the raw string form (limit 1 each).
+  if (/\d+$/.test(bare)) {
+    const idFieldCandidates = [Number(bare), bare]
+      .filter((value, index, arr) =>
+        value !== null && value !== undefined && arr.indexOf(value) === index
+      );
+    for (const idValue of idFieldCandidates) {
+      try {
+        const results = await getDocuments(COLLECTIONS.CLINICS, [
+          queryWhere('id', '==', idValue),
+          queryLimit(1)
+        ]);
+        if (results.length > 0) {
+          const data = results[0] || {};
+          return { id: String(data.id ?? ''), slug: data.slug ?? null, name: data.name ?? null };
+        }
+      } catch (e) {
+        console.warn('[clinicsApi] id-field lookup failed for', idValue, e?.code || e);
+      }
+    }
+  }
+
+  // 3. Slug lookup (at most one document, no sensitive fields needed)
+  const slugCandidates = [raw, bare, `clinic-${raw}`, `clinic-${bare}`]
+    .filter(Boolean)
+    .filter((value, index, arr) => arr.indexOf(value) === index);
+  for (const slugValue of slugCandidates) {
+    try {
+      const results = await getDocuments(COLLECTIONS.CLINICS, [
+        queryWhere('slug', '==', slugValue),
+        queryLimit(1)
+      ]);
+      if (results.length > 0) {
+        const data = results[0] || {};
+        return { id: String(data.id ?? ''), slug: data.slug ?? null, name: data.name ?? null };
+      }
+    } catch (e) {
+      console.warn('[clinicsApi] Slug lookup failed for', slugValue, e?.code || e);
+    }
+  }
+
+  return null;
+};
+
+/**
+ * Collection-specific helper functions
+ */
+
+// Clinics
+export const clinicsApi = {
+  /**
+   * Public, safe lookup by id or slug (with or without "clinic-" prefix).
+   * Returns { id, slug, name } only, or null. Fetches a single document.
+   */
+  getPublicSummaryBySlugOrId: (query) => getPublicClinicSummary(query),
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.CLINICS);
+      return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    } catch (e) {
+      return [];
+    }
+  },
+  getById: (id) => getDocument(COLLECTIONS.CLINICS, id),
+  getBySlug: async (slug) => {
+    if (!slug) return null;
+    const results = await getDocuments(COLLECTIONS.CLINICS, [queryWhere('slug', '==', slug)]);
+    return results[0] || null;
+  },
+  create: (id, data) => setDocument(COLLECTIONS.CLINICS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.CLINICS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.CLINICS, id),
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.CLINICS, (docs) => {
+    const sorted = docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    callback(sorted);
+  }),
+  onSnapshotBySlug: (slug, callback) => onCollectionSnapshot(COLLECTIONS.CLINICS, (docs) => {
+    const found = docs.find(d => d.slug === slug);
+    callback(found || null);
+  }, [queryWhere('slug', '==', slug)])
+};
+
+// Appointments
+export const appointmentsApi = {
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.APPOINTMENTS);
+      return docs.sort((a, b) => {
+        const dateCompare = (b.date || '').localeCompare(a.date || '');
+        if (dateCompare !== 0) return dateCompare;
+        return (b.time || '').localeCompare(a.time || '');
+      });
+    } catch { return []; }
+  },
+  getById: (id) => getDocument(COLLECTIONS.APPOINTMENTS, id),
+  getByClinicId: async (clinicId) => {
+    const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('clinicId', '==', clinicId)]);
+    return docs.sort((a, b) => {
+      const dateCompare = (b.date || '').localeCompare(a.date || '');
+      if (dateCompare !== 0) return dateCompare;
+      return (b.time || '').localeCompare(a.time || '');
+    });
+  },
+  getByPatientId: async (patientId) => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('patientId', '==', patientId)]);
+      return docs.sort((a, b) => {
+        const dateCompare = (b.date || '').localeCompare(a.date || '');
+        if (dateCompare !== 0) return dateCompare;
+        return (b.time || '').localeCompare(a.time || '');
+      });
+    } catch {
+      return [];
+    }
+  },
+  getByDate: async (clinicId, date) => {
+    const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('clinicId', '==', clinicId), queryWhere('date', '==', date)]);
+    return docs.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+  },
+  create: (id, data) => setDocument(COLLECTIONS.APPOINTMENTS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.APPOINTMENTS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.APPOINTMENTS, id),
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
+    callback(docs.sort((a, b) => {
+      const dateCompare = (b.date || '').localeCompare(a.date || '');
+      if (dateCompare !== 0) return dateCompare;
+      return (b.time || '').localeCompare(a.time || '');
+    }));
+  }),
+  onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => {
+      const dateCompare = (b.date || '').localeCompare(a.date || '');
+      if (dateCompare !== 0) return dateCompare;
+      return (b.time || '').localeCompare(a.time || '');
+    }));
+  }, [queryWhere('clinicId', '==', clinicId)]),
+  onSnapshotByClinicAndDate: (clinicId, date, callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId && d.date === date).sort((a, b) => (a.time || '').localeCompare(b.time || '')));
+  }, [queryWhere('clinicId', '==', clinicId), queryWhere('date', '==', date)])
+};
+
+// Patients
+export const patientsApi = {
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.PATIENTS);
+      return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    } catch { return []; }
+  },
+  getById: (id) => getDocument(COLLECTIONS.PATIENTS, id),
+  getByClinicId: async (clinicId) => {
+    const docs = await getDocuments(COLLECTIONS.PATIENTS, [queryWhere('clinicId', '==', clinicId)]);
+    return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  },
+  getByPhone: async (clinicId, phone) => {
+    const docs = await getDocuments(COLLECTIONS.PATIENTS, [queryWhere('clinicId', '==', clinicId), queryWhere('phone', '==', phone), queryLimit(1)]);
+    return docs;
+  },
+  create: (id, data) => setDocument(COLLECTIONS.PATIENTS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.PATIENTS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.PATIENTS, id),
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.PATIENTS, (docs) => {
+    callback(docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }),
+  onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENTS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [queryWhere('clinicId', '==', clinicId)])
+};
+
+// Marketing Leads
+export const marketingLeadsApi = {
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS);
+      return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    } catch { return []; }
+  },
+  getById: (id) => getDocument(COLLECTIONS.MARKETING_LEADS, id),
+  getByClinicId: async (clinicId) => {
+    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [queryWhere('clinicId', '==', clinicId)]);
+    return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  },
+  getByPhone: async (clinicId, phone) => {
+    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [queryWhere('clinicId', '==', clinicId), queryWhere('phone', '==', phone), queryLimit(1)]);
+    return docs;
+  },
+  getByEmail: async (clinicId, email) => {
+    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [queryWhere('clinicId', '==', clinicId), queryWhere('email', '==', email), queryLimit(1)]);
+    return docs;
+  },
+  create: (id, data) => setDocument(COLLECTIONS.MARKETING_LEADS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.MARKETING_LEADS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.MARKETING_LEADS, id),
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.MARKETING_LEADS, (docs) => {
+    callback(docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }),
+  onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.MARKETING_LEADS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [queryWhere('clinicId', '==', clinicId)])
+};
+
+// Medical Records
+export const medicalRecordsApi = {
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.MEDICAL_RECORDS);
+      return docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date));
+    } catch { return []; }
+  },
+  getById: (id) => getDocument(COLLECTIONS.MEDICAL_RECORDS, id),
+  getByClinicId: async (clinicId) => {
+    const docs = await getDocuments(COLLECTIONS.MEDICAL_RECORDS, [queryWhere('clinicId', '==', clinicId)]);
+    return docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date));
+  },
+  getByPatientId: async (patientId) => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.MEDICAL_RECORDS, [queryWhere('patientId', '==', patientId)]);
+      return docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date));
+    } catch {
+      return [];
+    }
+  },
+  create: (id, data) => setDocument(COLLECTIONS.MEDICAL_RECORDS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.MEDICAL_RECORDS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.MEDICAL_RECORDS, id),
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.MEDICAL_RECORDS, (docs) => {
+    callback(docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date)));
+  }),
+  onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.MEDICAL_RECORDS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date)));
+  }, [queryWhere('clinicId', '==', clinicId)]),
+  onSnapshotByPatientId: (patientId, callback) => onCollectionSnapshot(COLLECTIONS.MEDICAL_RECORDS, (docs) => {
+    callback(docs.filter(d => d.patientId === patientId).sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date)));
+  }, [queryWhere('patientId', '==', patientId)])
+};
+
+// Prescriptions
+export const prescriptionsApi = {
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.PRESCRIPTIONS);
+      return docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date));
+    } catch { return []; }
+  },
+  getById: (id) => getDocument(COLLECTIONS.PRESCRIPTIONS, id),
+  getByClinicId: async (clinicId) => {
+    const cId = String(clinicId);
+    const docs = await getDocuments(COLLECTIONS.PRESCRIPTIONS, [queryWhere('clinicId', '==', cId)]);
+    return docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date));
+  },
+  getByPatientId: async (patientId) => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.PRESCRIPTIONS, [queryWhere('patientId', '==', patientId)]);
+      return docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date));
+    } catch { return []; }
+  },
+  create: (id, data) => setDocument(COLLECTIONS.PRESCRIPTIONS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.PRESCRIPTIONS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.PRESCRIPTIONS, id),
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.PRESCRIPTIONS, (docs) => {
+    callback(docs.sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date)));
+  }),
+  onSnapshotByClinicId: (clinicId, callback) => {
+    const cId = String(clinicId);
+    return onCollectionSnapshot(COLLECTIONS.PRESCRIPTIONS, (docs) => {
+      callback(docs.filter(d => String(d.clinicId) === cId).sort((a, b) => toMillis(b.createdAt || b.date) - toMillis(a.createdAt || a.date)));
+    }, [queryWhere('clinicId', '==', cId)]);
+  }
+};
+
+// Patient Portal Config
+export const patientPortalConfigApi = {
+  getByClinicId: async (clinicId) => {
+    const results = await getDocuments(COLLECTIONS.PATIENT_PORTAL_CONFIG, [queryWhere('clinicId', '==', clinicId), queryLimit(1)]);
+    return results[0] || null;
+  },
+  getBySlug: async (slug) => {
+    // First get clinic by slug, then get config
+    const clinic = await clinicsApi.getBySlug(slug);
+    if (!clinic) return null;
+    return patientPortalConfigApi.getByClinicId(clinic.id);
+  },
+  create: (id, data) => setDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, id),
+  onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENT_PORTAL_CONFIG, (docs) => {
+    callback(docs.find(d => d.clinicId === clinicId) || null);
+  }, [queryWhere('clinicId', '==', clinicId)])
+};
+
+// Patient Reviews
+export const patientReviewsApi = {
+  getAll: async () => {
+    try {
+      const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS);
+      return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    } catch { return []; }
+  },
+  getById: (id) => getDocument(COLLECTIONS.PATIENT_REVIEWS, id),
+  getByClinicId: async (clinicId) => {
+    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [queryWhere('clinicId', '==', clinicId)]);
+    return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  },
+  getByPatientId: async (patientId) => {
+    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [queryWhere('patientId', '==', patientId)]);
+    return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  },
+  getVerifiedByClinicId: async (clinicId) => {
+    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [queryWhere('clinicId', '==', clinicId), queryWhere('verified', '==', true)]);
+    return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  },
+  create: (id, data) => setDocument(COLLECTIONS.PATIENT_REVIEWS, id, data),
+  update: (id, data) => updateDocument(COLLECTIONS.PATIENT_REVIEWS, id, data),
+  delete: (id) => deleteDocument(COLLECTIONS.PATIENT_REVIEWS, id),
+  onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENT_REVIEWS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [queryWhere('clinicId', '==', clinicId)]),
+  onSnapshotVerifiedByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENT_REVIEWS, (docs) => {
+    callback(docs.filter(d => d.clinicId === clinicId && d.verified === true).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [queryWhere('clinicId', '==', clinicId), queryWhere('verified', '==', true)])
+};
+
+/**
+ * Initialize all collections with default data if empty (for development)
+ */
+export const seedCollectionsIfEmpty = async () => {
+  console.log('Firebase collections ready for use (Patient Portal)');
+};
+
+export default {
+  initializeFirebase,
+  signInAnonymouslyUser,
+  ensureAnonymousAuth,
+  onAuthStateChangedListener,
+  getFirestoreInstance,
+  COLLECTIONS,
+  setDocument,
+  mergeDocument,
+  getDocument,
+  getDocuments,
+  updateDocument,
+  deleteDocument,
+  onDocumentSnapshot,
+  onCollectionSnapshot,
+  batchWrite,
+  queryWhere,
+  queryOrderBy,
+  queryLimit,
+  toMillis,
+  clinicsApi,
+  getPublicClinicSummary,
+  appointmentsApi,
+  patientsApi,
+  marketingLeadsApi,
+  medicalRecordsApi,
+  prescriptionsApi,
+  patientPortalConfigApi,
+  patientReviewsApi,
+  seedCollectionsIfEmpty
+};

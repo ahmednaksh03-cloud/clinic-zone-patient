@@ -1,0 +1,394 @@
+@import "tailwindcss";
+
+@theme {
+  --color-deep-50: #f8fafc;
+  --color-deep-100: #f1f5f9;
+  --color-deep-200: #e2e8f0;
+  --color-deep-300: #cbd5e1;
+  --color-deep-400: #94a3b8;
+  --color-deep-500: #64748b;
+  --color-deep-600: #475569;
+  --color-deep-700: #334155;
+  --color-deep-800: #1e293b;
+  --color-deep-900: #0f172a;
+  --color-deep-950: #020617;
+
+  --color-gold-50: #fefce8;
+  --color-gold-100: #fef9c3;
+  --color-gold-200: #fef08a;
+  --color-gold-300: #fde047;
+  --color-gold-400: #facc15;
+  --color-gold-500: #eab308;
+  --color-gold-600: #ca8a04;
+  --color-gold-700: #a16207;
+  --color-gold-800: #854d0e;
+  --color-gold-900: #713f12;
+  --color-gold-950: #422006;
+
+  --color-health-green-50: #f0fdf4;
+  --color-health-green-100: #dcfce7;
+  --color-health-green-200: #bbf7d0;
+  --color-health-green-300: #86efac;
+  --color-health-green-400: #4ade80;
+  --color-health-green-500: #22c55e;
+  --color-health-green-600: #16a34a;
+  --color-health-green-700: #15803d;
+  --color-health-green-800: #166534;
+  --color-health-green-900: #14532d;
+  --color-health-green-950: #052e16;
+
+  --color-health-blue-50: #eff6ff;
+  --color-health-blue-100: #dbeafe;
+  --color-health-blue-200: #bfdbfe;
+  --color-health-blue-300: #93c5fd;
+  --color-health-blue-400: #60a5fa;
+  --color-health-blue-500: #3b82f6;
+  --color-health-blue-600: #2563eb;
+  --color-health-blue-700: #1d4ed8;
+  --color-health-blue-800: #1e40af;
+  --color-health-blue-900: #1e3a8a;
+  --color-health-blue-950: #172554;
+
+  --color-rose-50: #fff1f2;
+  --color-rose-100: #ffe4e6;
+  --color-rose-200: #fecdd3;
+  --color-rose-300: #fda4af;
+  --color-rose-400: #fb7185;
+  --color-rose-500: #f43f5e;
+  --color-rose-600: #e11d48;
+  --color-rose-700: #be123c;
+  --color-rose-800: #9f1239;
+  --color-rose-900: #881337;
+  --color-rose-950: #4c0519;
+
+  --font-sans: "Inter", "ui-sans-serif", "system-ui", "sans-serif";
+  --font-arabic: "Cairo", "Tajawal", "Inter", "ui-sans-serif", "system-ui", "sans-serif";
+
+  --animate-fade-in: fadeIn 0.3s ease-out;
+  --animate-slide-up: slideUp 0.4s ease-out;
+  --animate-slide-down: slideDown 0.3s ease-out;
+  --animate-scale-in: scaleIn 0.2s ease-out;
+  --animate-pulse-gold: pulseGold 2s infinite;
+  --animate-shimmer: shimmer 2s infinite;
+
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes slideUp {
+    from { opacity: 0; transform: translateY(20px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes slideDown {
+    from { opacity: 0; transform: translateY(-10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes scaleIn {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  @keyframes pulseGold {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(212, 175, 55, 0.4); }
+    50% { box-shadow: 0 0 0 10px rgba(212, 175, 55, 0); }
+  }
+
+  @keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+  }
+}
+
+/* RTL Support */
+html[dir="rtl"] {
+  direction: rtl;
+}
+
+html[dir="rtl"] * {
+  direction: rtl;
+}
+
+/* ===== Glassmorphism Utility Classes ===== */
+
+@utility glass {
+  background: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+@utility glass-strong {
+  background: rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+}
+
+@utility glass-dark {
+  background: rgba(15, 23, 42, 0.8);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(212, 175, 55, 0.15);
+}
+
+@utility gold-glow {
+  box-shadow: 0 0 20px rgba(212, 175, 55, 0.3), 0 0 40px rgba(212, 175, 55, 0.1);
+}
+
+@utility gold-glow-strong {
+  box-shadow: 0 0 30px rgba(212, 175, 55, 0.4), 0 0 60px rgba(212, 175, 55, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+/* Base Glass Classes */
+.glass {
+  background: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.glass-strong {
+  background: rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+}
+
+.glass-dark {
+  background: rgba(15, 23, 42, 0.8);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(212, 175, 55, 0.15);
+}
+
+/* Gold Glow Effects */
+.gold-glow {
+  box-shadow: 0 0 20px rgba(212, 175, 55, 0.3), 0 0 40px rgba(212, 175, 55, 0.1);
+}
+
+.gold-glow-strong {
+  box-shadow: 0 0 30px rgba(212, 175, 55, 0.4), 0 0 60px rgba(212, 175, 55, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.text-gradient-gold {
+  background: linear-gradient(135deg, #fde047 0%, #facc15 50%, #eab308 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.text-gradient-gold-subtle {
+  background: linear-gradient(135deg, #fef9c3 0%, #fde047 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.gradient-gold {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.15) 0%, rgba(212, 175, 55, 0.05) 100%);
+}
+
+.gradient-gold-border {
+  background: linear-gradient(135deg, #D4AF37 0%, #F4D03F 50%, #D4AF37 100%);
+  background-size: 200% 200%;
+  animation: shimmer 3s ease infinite;
+}
+
+.bg-gradient-deep {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #0f172a 100%);
+}
+
+.bg-gradient-deep-light {
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+}
+
+.shimmer-bg {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.1), transparent);
+  background-size: 200% 100%;
+  animation: shimmer 2s infinite;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.3);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(135deg, #D4AF37 0%, #F4D03F 100%);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(135deg, #F4D03F 0%, #D4AF37 100%);
+}
+
+/* Selection */
+::selection {
+  background: rgba(212, 175, 55, 0.3);
+  color: inherit;
+}
+
+/* Focus visible */
+*:focus-visible {
+  outline: 2px solid #D4AF37;
+  outline-offset: 2px;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Arabic font optimization */
+.font-arabic {
+  font-family: var(--font-arabic);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv05", "cv06", "cv07", "cv08", "cv09", "cv10";
+}
+
+/* Smooth transitions */
+.transition-smooth {
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.transition-bounce {
+  transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Lenis smooth scroll prevention */
+.lenis-prevent {
+  touch-action: none;
+}
+
+/* Loading states */
+.loading-skeleton {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.05) 25%, rgba(255, 255, 255, 0.1) 50%, rgba(255, 255, 255, 0.05) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 8px;
+}
+
+/* Input styling */
+.input-field {
+  @apply w-full px-4 py-3 rounded-xl glass border border-white/10 text-white placeholder:text-white/40 focus:border-gold-400/50 focus:outline-none focus:ring-2 focus:ring-gold-400/20 transition-all;
+}
+
+.input-field-light {
+  @apply w-full px-4 py-3 rounded-xl bg-white/80 border border-deep-200 text-deep-900 placeholder:text-deep-400 focus:border-gold-400 focus:outline-none focus:ring-2 focus:ring-gold-400/20 transition-all;
+}
+
+/* Button variants */
+.btn-primary {
+  @apply px-6 py-3 rounded-xl font-semibold text-deep-900 bg-gradient-to-r from-gold-300 to-gold-500 hover:from-gold-400 hover:to-gold-600 transition-all duration-300 gold-glow flex items-center justify-center gap-2;
+}
+
+.btn-secondary {
+  @apply px-6 py-3 rounded-xl font-semibold text-white bg-white/10 hover:bg-white/20 border border-white/10 transition-all duration-300 flex items-center justify-center gap-2;
+}
+
+.btn-outline {
+  @apply px-6 py-3 rounded-xl font-medium text-gold-300 border border-gold-400/30 hover:bg-gold-400/10 hover:border-gold-400 transition-all duration-300 flex items-center justify-center gap-2;
+}
+
+.btn-ghost {
+  @apply px-4 py-2 rounded-xl font-medium text-white/70 hover:text-gold-300 hover:bg-white/10 transition-all duration-300 flex items-center justify-center gap-2;
+}
+
+/* Card variants */
+.card {
+  @apply glass-strong rounded-2xl p-6 gold-glow transition-all duration-300 hover:gold-glow-strong;
+}
+
+.card-light {
+  @apply bg-white/80 rounded-2xl p-6 shadow-lg border border-deep-100 transition-all duration-300 hover:shadow-xl hover:border-gold-200;
+}
+
+/* Badge variants */
+.badge-success {
+  @apply px-3 py-1 rounded-full text-xs font-medium bg-health-green-500/20 text-health-green-400 border border-health-green-500/30;
+}
+
+.badge-warning {
+  @apply px-3 py-1 rounded-full text-xs font-medium bg-amber-500/20 text-amber-400 border border-amber-500/30;
+}
+
+.badge-error {
+  @apply px-3 py-1 rounded-full text-xs font-medium bg-rose-500/20 text-rose-400 border border-rose-500/30;
+}
+
+.badge-info {
+  @apply px-3 py-1 rounded-full text-xs font-medium bg-health-blue-500/20 text-health-blue-400 border border-health-blue-500/30;
+}
+
+.badge-gold {
+  @apply px-3 py-1 rounded-full text-xs font-medium bg-gradient-to-r from-gold-400/20 to-gold-600/20 text-gold-300 border border-gold-400/30;
+}
+
+/* Dark/Light mode utilities */
+.dark .text-auto {
+  color: white;
+}
+
+.light .text-auto,
+:not(.dark) .text-auto {
+  color: #0f172a;
+}
+
+.dark .bg-auto {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+}
+
+.light .bg-auto,
+:not(.dark) .bg-auto {
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+}
+
+.dark .border-auto {
+  border-color: rgba(212, 175, 55, 0.2);
+}
+
+.light .border-auto,
+:not(.dark) .border-auto {
+  border-color: rgba(212, 175, 55, 0.15);
+}
+
+/* Print styles */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  .print-break {
+    page-break-before: always;
+  }
+}
+
+/* Mobile-first responsive utilities */
+@media (max-width: 640px) {
+  .mobile-hidden {
+    display: none !important;
+  }
+
+  .mobile-full {
+    width: 100% !important;
+  }
+
+  .mobile-stack > * {
+    width: 100% !important;
+  }
+}
