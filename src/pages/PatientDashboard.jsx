@@ -18,6 +18,8 @@ import {
   Phone,
   Mail,
   Stethoscope,
+  Printer,
+  Share2,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
@@ -57,6 +59,94 @@ function statusBadge(status) {
     no_show: { label: 'لم يحضر', cls: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300', Icon: AlertCircle },
   };
   return map[status] || map.pending;
+}
+
+function escapeHtml(v){ return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function openPrintWindow(html, title='طباعة') {
+  const w = window.open('', '_blank');
+  if (!w) { alert('تعذر فتح نافذة الطباعة'); return; }
+  w.document.open(); w.document.write(html); w.document.close(); w.focus();
+}
+function printMedicalRecord(record) {
+  const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>سجل طبي</title>
+  <style>@page{size:A4 portrait;margin:12mm}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;color:#111;background:#fff;margin:0;line-height:1.7}.sheet{max-width:800px;margin:0 auto}
+  .header{border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.brand{font-size:22px;font-weight:800}.muted{font-size:12px;color:#333}
+  .title{text-align:center;font-size:18px;font-weight:800;border:1px solid #111;padding:6px;margin:10px 0}
+  .box{border:1px solid #444;padding:8px 10px;border-radius:4px;margin-bottom:8px}.label{font-size:11px;color:#333;font-weight:700;margin-bottom:2px}
+  .actions{margin:10px 0;display:flex;gap:8px}.actions button{padding:8px 12px;border:1px solid #111;background:#fff;cursor:pointer;font-weight:700}
+  @media print{.actions{display:none!important}}</style></head><body><div class="sheet">
+  <div class="actions"><button onclick="window.print()">طباعة / حفظ PDF</button><button onclick="window.close()">إغلاق</button></div>
+  <div class="header"><div class="brand">${escapeHtml(record.clinicName || 'Clinic Zone')}</div><div class="muted">سجل طبي رسمي</div></div>
+  <div class="title">سجل طبي / Medical Record</div>
+  <div class="box"><div class="label">اسم المريض</div><div>${escapeHtml(record.patientName || '-')}</div></div>
+  <div class="box"><div class="label">التاريخ</div><div>${escapeHtml(fmtDate(record.date || record.createdAt))}</div></div>
+  ${record.doctorName ? `<div class="box"><div class="label">الطبيب</div><div>د. ${escapeHtml(String(record.doctorName).replace(/^د\.?\s*/i,'').trim())}</div></div>` : ''}
+  <div class="box"><div class="label">التشخيص / الشكوى</div><div>${escapeHtml(record.diagnosis || record.title || '-')}</div></div>
+  ${record.complaint ? `<div class="box"><div class="label">الشكوى</div><div>${escapeHtml(record.complaint)}</div></div>` : ''}
+  ${record.notes || record.details ? `<div class="box"><div class="label">ملاحظات</div><div style="white-space:pre-wrap">${escapeHtml(record.notes || record.details)}</div></div>` : ''}
+  <div class="muted" style="margin-top:20px;border-top:1px solid #111;padding-top:8px">تم إنشاء هذا السجل عبر Clinic Zone</div>
+  </div></body></html>`;
+  openPrintWindow(html);
+}
+
+function printPrescriptionRecord(record, clinicName='Clinic Zone') {
+  const doctor = String(record.doctorName || record.doctor || '').replace(/^د\.?\s*/i,'').trim();
+  const date = fmtDate(record.date || record.createdAt);
+  const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>روشتة طبية</title>
+  <style>
+    @page{size:A5 portrait;margin:10mm}
+    *{box-sizing:border-box} body{font-family:Tahoma,Arial,sans-serif;color:#111;background:#fff;margin:0;line-height:1.7}
+    .sheet{max-width:148mm;margin:0 auto}
+    .header{display:flex;justify-content:space-between;gap:10px;border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:10px}
+    .brand{font-size:20px;font-weight:800}.muted{font-size:12px;color:#333}
+    .title{text-align:center;font-size:18px;font-weight:800;border:1px solid #111;padding:6px;margin:8px 0}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin-bottom:8px}
+    .box{border:1px solid #444;padding:8px 10px;border-radius:4px;min-height:38px}
+    .label{font-size:11px;color:#333;font-weight:700;margin-bottom:2px}
+    .rx{font-size:28px;font-weight:800;margin:6px 0}
+    .med{border:1px solid #111;padding:10px;border-radius:4px;min-height:110px;white-space:pre-wrap}
+    .footer{margin-top:16px;display:flex;justify-content:space-between;gap:12px;font-size:12px}
+    .sign{border-top:1px solid #111;min-width:150px;padding-top:6px;text-align:center;margin-top:20px}
+    .actions{margin:10px 0;display:flex;gap:8px;flex-wrap:wrap}
+    .actions button,.actions a{padding:8px 12px;border:1px solid #111;background:#fff;cursor:pointer;font-weight:700;text-decoration:none;color:#111;font-size:13px}
+    @media print{.actions{display:none!important}}
+  </style></head><body><div class="sheet">
+    <div class="actions">
+      <button onclick="window.print()">طباعة / حفظ PDF</button>
+      <button onclick="window.close()">إغلاق</button>
+    </div>
+    <div class="header">
+      <div><div class="brand">${escapeHtml(clinicName || 'Clinic Zone')}</div><div class="muted">روشتة طبية</div></div>
+      <div style="text-align:left"><div class="muted">التاريخ: ${escapeHtml(date||'-')}</div><div class="muted">الرقم: ${escapeHtml(record.id||'-')}</div></div>
+    </div>
+    <div class="title">روشتة طبية</div>
+    <div class="grid">
+      <div class="box"><div class="label">اسم المريض</div><div>${escapeHtml(record.patientName||'-')}</div></div>
+      <div class="box"><div class="label">الهاتف</div><div>${escapeHtml(record.patientPhone||record.patientId||'-')}</div></div>
+      <div class="box"><div class="label">التشخيص</div><div>${escapeHtml(record.diagnosis||'-')}</div></div>
+      <div class="box"><div class="label">الطبيب</div><div>${doctor ? 'د. '+escapeHtml(doctor) : '-'}</div></div>
+    </div>
+    <div class="rx">Rx</div>
+    <div class="med">
+      <div><strong>${escapeHtml(record.medicationName || record.medication || '')}</strong></div>
+      ${record.dosage ? `<div>الجرعة: ${escapeHtml(record.dosage)}</div>` : ''}
+      ${record.frequency ? `<div>التكرار: ${escapeHtml(record.frequency)}</div>` : ''}
+      ${record.duration ? `<div>المدة: ${escapeHtml(record.duration)}</div>` : ''}
+      ${record.instructions ? `<div style="margin-top:8px">التعليمات: ${escapeHtml(record.instructions)}</div>` : ''}
+      ${(record.notes || record.details) ? `<div style="margin-top:8px">ملاحظات: ${escapeHtml(record.notes || record.details)}</div>` : ''}
+    </div>
+    <div class="footer">
+      <div class="muted">Clinic Zone</div>
+      <div class="sign">الطبيب المعالج${doctor ? `<br/>د. ${escapeHtml(doctor)}` : ''}</div>
+    </div>
+  </div></body></html>`;
+  openPrintWindow(html);
+}
+
+function shareMedicalRecord(record) {
+  const text = `${record?.diagnosis || record?.title || 'سجل طبي'}\nالمريض: ${record?.patientName || ''}\nالتاريخ: ${fmtDate(record?.date || record?.createdAt)}`;
+  if (navigator.share) { navigator.share({ title: 'سجل طبي', text }).catch(() => {}); return; }
+  navigator.clipboard?.writeText(text).then(() => alert('تم نسخ بيانات السجل')).catch(() => {});
 }
 
 export default function PatientDashboard({ clinicInfo }) {
@@ -137,16 +227,16 @@ export default function PatientDashboard({ clinicInfo }) {
     const name = loginForm.name.trim();
     const phone = loginForm.phone.replace(/[^0-9]/g, '');
     const email = loginForm.email.trim().toLowerCase();
-    if (name.split(/\s+/).filter(Boolean).length < 3) return setError('يرجى إدخال الاسم الثلاثي كاملًا.');
-    if (!isValidEgyptPhone(phone)) return setError('يرجى إدخال رقم موبايل مصري صحيح (01xxxxxxxxx).');
-    if (!isValidEmail(email)) return setError('يرجى إدخال بريد إلكتروني صحيح.');
+    if (name.split(/\s+/).filter(Boolean).length < 2) return setError('يرجى إدخال الاسم كاملاً.');
+    if (!isValidEgyptPhone(phone)) return setError('يرجى إدخال رقم هاتف مصري صحيح (01xxxxxxxxx).');
+    if (email && !isValidEmail(email)) return setError('يرجى إدخال بريد إلكتروني صحيح.');
     setBusy(true);
     try {
       const { patient: p } = await storageEngine.capturePatientLead({ ...loginForm, name, phone, email });
       await loadAll(p);
     } catch (err) {
       console.error(err);
-      setError(err.message || 'تعذر تسجيل الدخول. حاول مرة أخرى.');
+      setError(err.message || 'فشل حفظ البيانات. حاول مرة أخرى.');
     } finally {
       setBusy(false);
     }
@@ -216,7 +306,7 @@ export default function PatientDashboard({ clinicInfo }) {
               </div>
               <div>
                 <label className="block text-sm font-medium mb-1.5">البريد الإلكتروني *</label>
-                <input type="email" className="glass-input" dir="ltr" value={loginForm.email} onChange={(e) => setLoginForm(p => ({ ...p, email: e.target.value }))} placeholder="name@example.com" required />
+                <input type="email" className="glass-input" dir="ltr" value={loginForm.email} onChange={(e) => setLoginForm(p => ({ ...p, email: e.target.value }))} placeholder="name@example.com" />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -388,6 +478,27 @@ export default function PatientDashboard({ clinicInfo }) {
                           {rec.vitals.map((v, i) => <span key={i} className="text-xs px-2 py-1 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">{typeof v === 'string' ? v : JSON.stringify(v)}</span>)}
                         </div>
                       )}
+                      {/* Print/Share actions */}
+                      {rec.diagnosis && (
+                        <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-800">
+                          <div className="flex gap-2 text-sm">
+                            <button
+                              onClick={() => printMedicalRecord(rec)}
+                              className="px-3 py-1.5 rounded text-xs bg-primary-600 text-white hover:bg-primary-500 dark:bg-primary-900/30 dark:hover:bg-primary-400"
+                              title="طباعة السجل الطبي"
+                            >
+                              <Printer className="w-3.5 h-3.5 mr-1" /> طباعة
+                            </button>
+                            <button
+                              onClick={() => shareMedicalRecord(rec)}
+                              className="px-3 py-1.5 rounded text-xs bg-green-600 text-white hover:bg-green-500 dark:bg-green-900/30 dark:hover:bg-green-400"
+                              title="مشاركة السجل الطبي"
+                            >
+                              <Share2 className="w-3.5 h-3.5 mr-1" /> مشاركة
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -413,6 +524,11 @@ export default function PatientDashboard({ clinicInfo }) {
                       <div className="flex flex-wrap items-center gap-2 mb-1">
                         <h3 className="font-bold">{rx.title || rx.diagnosis || 'روشتة طبية'}</h3>
                         <span className="text-xs text-gray-500 dark:text-gray-400">{fmtDate(rx.date || rx.createdAt)}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2 mt-2 mb-2">
+                        <button onClick={() => printPrescriptionRecord(rx, clinicInfo?.name || rx.clinicName || 'Clinic Zone')} className="btn-secondary text-xs py-2 px-3 inline-flex items-center gap-2">
+                          <Printer className="w-4 h-4" /> طباعة / حفظ PDF
+                        </button>
                       </div>
                       {rx.doctorName && <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">الطبيب: {rx.doctorName}</p>}
                       {Array.isArray(rx.medications) && rx.medications.length > 0 && (

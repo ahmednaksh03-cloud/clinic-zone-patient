@@ -18,9 +18,67 @@ import {
   CalendarDays,
   FileText,
   Hash,
+  Image,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
+
+// Canvas-based image compression for medical attachments
+const MAX_WIDTH = 800;
+const MAX_HEIGHT = 800;
+const MAX_SIZE = 2 * 1024 * 1024; // 2MB
+
+const compressImage = (file) => {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        // Calculate new dimensions maintaining aspect ratio
+        if (width > height) {
+          if (width > MAX_WIDTH) {
+            height = (height * MAX_WIDTH) / width;
+            width = MAX_WIDTH;
+          }
+        } else {
+          if (height > MAX_HEIGHT) {
+            width = (width * MAX_HEIGHT) / height;
+            height = MAX_HEIGHT;
+          }
+        }
+        // Resize to maximum dimensions
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        // Convert to blob with quality adjustment
+        let quality = 0.92;
+        const maxIterations = 10;
+        let attempts = 0;
+        let blob = null;
+        do {
+          canvas.toBlob((b) => {
+            blob = b;
+          }, 'image/jpeg', quality);
+          quality -= 0.05;
+          attempts++;
+        } while (!blob && quality > 0.1 && attempts < maxIterations);
+        if (blob && blob.size <= MAX_SIZE) {
+          resolve(blob);
+        } else if (blob) {
+          // Size still too large, try with lower quality
+          resolve(blob);
+        } else {
+          resolve(file);
+        }
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+};
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_LABELS = { saturday: 'السبت', sunday: 'الأحد', monday: 'الاثنين', tuesday: 'الثلاثاء', wednesday: 'الأربعاء', thursday: 'الخميس', friday: 'الجمعة' };
@@ -70,7 +128,10 @@ export default function BookingPage({ clinicInfo }) {
     email: '',
     gender: '',
     age: '',
+    reason: '',
     notes: '',
+    attachments: [],
+    attachmentFiles: [], // FileList for upload preview
   });
   const [selectedService, setSelectedService] = useState(preselectedServiceId);
   const [currentMonth, setCurrentMonth] = useState(new Date());
@@ -224,14 +285,14 @@ export default function BookingPage({ clinicInfo }) {
     return next <= new Date(maxDate.getFullYear(), maxDate.getMonth(), 1);
   }, [currentMonth, maxDate]);
 
-  const validatePatient = () => {
+    const validatePatient = () => {
     const name = patientData.name.trim();
     const phone = patientData.phone.replace(/[^0-9]/g, '');
     const email = patientData.email.trim();
     const parts = name.split(/\s+/).filter(Boolean);
-    if (parts.length < 3) return 'يرجى إدخال الاسم الثلاثي كاملًا (الاسم الأول + الأب + العائلة).';
-    if (!isValidEgyptPhone(phone)) return 'يرجى إدخال رقم موبايل مصري صحيح بصيغة 01xxxxxxxxx.';
-    if (!email || !isValidEmail(email)) return 'يرجى إدخال بريد إلكتروني صحيح.';
+    if (parts.length < 3) return 'يرجى إدخال الاسم الثلاثي كاملاً (الاسم + الأب + الجد).';
+    if (!isValidEgyptPhone(phone)) return 'يرجى إدخال رقم هاتف مصري صحيح (01xxxxxxxxx).';
+    if (email && !isValidEmail(email)) return 'يرجى إدخال بريد إلكتروني صحيح.';
     return '';
   };
 
@@ -247,6 +308,8 @@ export default function BookingPage({ clinicInfo }) {
         name: patientData.name.trim(),
         phone: patientData.phone.replace(/[^0-9]/g, ''),
         email: patientData.email.trim().toLowerCase(),
+        age: patientData.age || '',
+        notes: patientData.notes || '',
       });
       setStep(2);
     } catch (err) {
@@ -265,7 +328,7 @@ export default function BookingPage({ clinicInfo }) {
 
     setSubmitting(true);
     try {
-      // ensure lead/patient exists (mandatory before confirm)
+      // ensure lead/patient exists before confirm
       await storageEngine.capturePatientLead({
         ...patientData,
         name: patientData.name.trim(),
@@ -277,7 +340,10 @@ export default function BookingPage({ clinicInfo }) {
         date: selectedDate,
         time: selectedTime,
         serviceId: selectedService || '',
-        notes: patientData.notes || '',
+        reason: patientData.reason || '',
+        age: patientData.age || '',
+        notes: [patientData.reason, patientData.notes].filter(Boolean).join(' | '),
+        source: 'online_portal',
       });
       setSuccessAppointment(appointment);
       setStep(4);
@@ -520,6 +586,75 @@ export default function BookingPage({ clinicInfo }) {
                 <div className="card-surface p-5">
                   <h3 className="font-semibold mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-primary-600" /> ملاحظة للطبيب (اختياري)</h3>
                   <textarea className="glass-input min-h-[100px]" value={patientData.notes} onChange={(e) => setPatientData(p => ({ ...p, notes: e.target.value }))} placeholder="اكتب أي ملاحظة أو شكوى مختصرة..." />
+                </div>
+                {/* Medical attachments upload section */}
+                <div className="card-surface p-5 bg-primary-50/50 dark:bg-primary-900/10 border-primary-100 dark:border-primary-900/30">
+                  <h3 className="font-semibold mb-3">الملفات الطبية المرفقة</h3>
+                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">يمكنك رفع صور الأشعة أو الوثائق الطبية (الحد الأقصى 2 ميجابايت)</p>
+                  <div className="flex flex-col gap-2">
+                    <input
+                      type="file"
+                      accept="image/*,.pdf,.jpg,.png"
+                      multiple
+                      className="hidden"
+                      ref={attachmentsRef}
+                      onChange={(e) => {
+                        if (!e.target.files || e.target.files.length === 0) return;
+                        const files = Array.from(e.target.files).filter(f => f.size <= 2 * 1024 * 1024);
+                        if (files.length === 0) {
+                          setError('الملف يتجاوز الحد المسموح (2 ميجابايت)');
+                          return;
+                        }
+                        // Compress each image
+                        Promise.all(files.map(compressImage)).then(compressedFiles => {
+                          setPatientData(p => ({
+                            ...p,
+                            attachments: [...p.attachments, ...compressedFiles.map(f => ({
+                              name: f.name,
+                              type: f.type,
+                              size: f.size,
+                              url: URL.createObjectURL(f)
+                            }))],
+                            attachmentFiles: [...p.attachmentFiles, ...files]
+                          }));
+                        });
+                      }}
+                    />
+                    <label className="btn-secondary px-4 py-2 rounded text-sm flex items-center gap-2 cursor-pointer">
+                      <Image className="w-4 h-4" />
+                      رفع ملف طبي
+                    </label>
+                    {patientData.attachmentFiles.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {patientData.attachmentFiles.map((f, i) => (
+                          <div key={i} className="px-3 py-1 rounded text-xs border border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                            {f.name.split('.').pop().length > 3 ? 'وثيقة' : f.type?.startsWith('image/') ? 'صورة' : 'ملف'}
+                            <span className="ml-2 capitalize">{f.name.split('/').pop() || 'Noname'}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const newAttachments = patientData.attachments.filter((_, idx) => idx !== i);
+                                const newAttachmentFiles = patientData.attachmentFiles.filter((_, idx2) => idx2 !== i);
+                                setPatientData(p => ({
+                                  ...p,
+                                  attachments: newAttachments,
+                                  attachmentFiles: newAttachmentFiles
+                                }));
+                              }}
+                              className="text-red-500 hover:text-red-300 text-xs ml-2"
+                            >
+                              حذف
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {patientData.attachments.length > 0 && (
+                      <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
+                        {patientData.attachments.length} ملف{''.repeat(patientData.attachments.length > 1 ? 's' : '')} مرفق{''.repeat(patientData.attachments.length > 1 ? 'ات' : '')}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="card-surface p-5 bg-primary-50/50 dark:bg-primary-900/10 border-primary-100 dark:border-primary-900/30">

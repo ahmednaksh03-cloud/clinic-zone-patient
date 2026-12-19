@@ -1,5 +1,24 @@
 import { initializeApp } from 'firebase/app';
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where, orderBy, limit, onSnapshot, writeBatch, serverTimestamp } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  orderBy,
+  limit,
+  onSnapshot,
+  writeBatch,
+  serverTimestamp,
+} from 'firebase/firestore';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 
 // Firebase configuration from environment variables
@@ -27,7 +46,16 @@ export const initializeFirebase = () => {
 
   try {
     app = initializeApp(firebaseConfig);
-    db = getFirestore(app);
+    try {
+      db = initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      });
+    } catch (cacheError) {
+      console.warn('[Firestore] Persistent cache unavailable, using default instance:', cacheError?.message || cacheError);
+      db = getFirestore(app);
+    }
     auth = getAuth(app);
     isInitialized = true;
     console.log('Firebase initialized successfully (Patient Portal)');
@@ -134,6 +162,62 @@ export const COLLECTIONS = {
   WHATSAPP_TEMPLATES: 'whatsappTemplates',
   PATIENT_PORTAL_CONFIG: 'patientPortalConfig',
   PATIENT_REVIEWS: 'patientReviews'
+};
+
+/**
+ * Validate doctor PIN login
+ * Returns { success, error, clinic, staffMember }
+ */
+export const validateDoctorLogin = async (slug, pin) => {
+  const firestore = getFirestoreInstance();
+  const results = await getDocuments(COLLECTIONS.CLINICS, [
+    queryWhere('slug', '==', slug),
+    queryLimit(1)
+  ]);
+  if (results.length === 0) return { success: false, error: 'العيادة غير موجودة' };
+
+  const clinic = results[0];
+  const storedPin = clinic.pin || clinic.ownerPin;
+  if (!storedPin) return { success: false, error: 'لا توجد PIN محددة لهذه العيادة' };
+
+  if (String(storedPin) === String(pin)) {
+    const staffMember = clinic.staff?.find(s => s.role === 'doctor' || !s.role) || null;
+    return {
+      success: true,
+      clinic,
+      staffMember,
+      sessionVersion: clinic.sessionVersion || 1
+    };
+  }
+  return { success: false, error: 'PIN غير صحيح' };
+};
+
+/**
+ * Validate assistant/secretary PIN login
+ * Returns { success, error, clinic, staffMember }
+ */
+export const validateAssistantLogin = async (slug, pin, identifier) => {
+  const firestore = getFirestoreInstance();
+  const results = await getDocuments(COLLECTIONS.CLINICS, [
+    queryWhere('slug', '==', slug),
+    queryLimit(1)
+  ]);
+  if (results.length === 0) return { success: false, error: 'العيادة غير موجودة' };
+
+  const clinic = results[0];
+  const storedPin = clinic.secretaryPin || clinic.pin;
+  if (!storedPin) return { success: false, error: 'لا توجد PIN محددة للسكرتارية' };
+
+  if (String(storedPin) === String(pin)) {
+    const staffMember = clinic.staff?.find(s => s.role === 'assistant' || s.role === 'receptionist') || null;
+    return {
+      success: true,
+      clinic,
+      staffMember,
+      sessionVersion: clinic.sessionVersion || 1
+    };
+  }
+  return { success: false, error: 'PIN غير صحيح' };
 };
 
 /**
@@ -310,13 +394,23 @@ const normalizeClinicIdentifier = (value) => {
  * "clinic-" prefix. Fetches at most one document and returns ONLY
  * { id, slug, name } — never PINs or any other clinic data.
  */
-export const getPublicClinicSummary = async (identifier) => {
+// Resolve a clinic document once by doc id, numeric id field, or slug.
+// Returns { id, docId, slug, name, rawDoc } so initialize() avoids duplicate reads.
+export const resolvePublicClinicDoc = async (identifier) => {
   const { raw, bare } = normalizeClinicIdentifier(identifier);
   if (!raw) return null;
 
   const firestore = getFirestoreInstance();
 
-  // 1. Direct document-id lookup (clinic ids are numeric timestamps stored as doc ids)
+  const buildResult = (docId, data = {}) => ({
+    id: data.id !== undefined && data.id !== null && String(data.id) !== '' ? data.id : docId,
+    docId: String(docId),
+    slug: data.slug ?? null,
+    name: data.name ?? null,
+    rawDoc: { id: docId, ...data },
+  });
+
+  // 1. Direct document-id lookup (fastest single round-trip)
   const candidates = [raw, bare, ...(/\d+$/.test(raw) ? [raw.match(/(\d+)$/)[1]] : [])]
     .filter(Boolean)
     .filter((value, index, arr) => arr.indexOf(value) === index);
@@ -324,17 +418,32 @@ export const getPublicClinicSummary = async (identifier) => {
     try {
       const snap = await getDoc(doc(firestore, COLLECTIONS.CLINICS, String(candidate)));
       if (snap.exists()) {
-        const data = snap.data() || {};
-        return { id: snap.id, slug: data.slug ?? null, name: data.name ?? null };
+        return buildResult(snap.id, snap.data() || {});
       }
     } catch (e) {
       console.warn('[clinicsApi] Direct id lookup failed for', candidate, e?.code || e);
     }
   }
 
-  // 2. Internal numeric id field lookup — some clinics created in the
-  //    super-admin carry a numeric `id` field inside the document itself,
-  //    so query both Number(bare) and the raw string form (limit 1 each).
+  // 2. Slug lookup (most common public portal URL shape: /clinic/:slug)
+  const slugCandidates = [raw, bare, `clinic-${raw}`, `clinic-${bare}`]
+    .filter(Boolean)
+    .filter((value, index, arr) => arr.indexOf(value) === index);
+  for (const slugValue of slugCandidates) {
+    try {
+      const results = await getDocuments(COLLECTIONS.CLINICS, [
+        queryWhere('slug', '==', slugValue),
+        queryLimit(1)
+      ]);
+      if (results.length > 0) {
+        return buildResult(results[0].id, results[0]);
+      }
+    } catch (e) {
+      console.warn('[clinicsApi] Slug lookup failed for', slugValue, e?.code || e);
+    }
+  }
+
+  // 3. Internal numeric id field lookup fallback
   if (/\d+$/.test(bare)) {
     const idFieldCandidates = [Number(bare), bare]
       .filter((value, index, arr) =>
@@ -347,8 +456,7 @@ export const getPublicClinicSummary = async (identifier) => {
           queryLimit(1)
         ]);
         if (results.length > 0) {
-          const data = results[0] || {};
-          return { id: String(data.id ?? ''), slug: data.slug ?? null, name: data.name ?? null };
+          return buildResult(results[0].id, results[0]);
         }
       } catch (e) {
         console.warn('[clinicsApi] id-field lookup failed for', idValue, e?.code || e);
@@ -356,26 +464,13 @@ export const getPublicClinicSummary = async (identifier) => {
     }
   }
 
-  // 3. Slug lookup (at most one document, no sensitive fields needed)
-  const slugCandidates = [raw, bare, `clinic-${raw}`, `clinic-${bare}`]
-    .filter(Boolean)
-    .filter((value, index, arr) => arr.indexOf(value) === index);
-  for (const slugValue of slugCandidates) {
-    try {
-      const results = await getDocuments(COLLECTIONS.CLINICS, [
-        queryWhere('slug', '==', slugValue),
-        queryLimit(1)
-      ]);
-      if (results.length > 0) {
-        const data = results[0] || {};
-        return { id: String(data.id ?? ''), slug: data.slug ?? null, name: data.name ?? null };
-      }
-    } catch (e) {
-      console.warn('[clinicsApi] Slug lookup failed for', slugValue, e?.code || e);
-    }
-  }
-
   return null;
+};
+
+export const getPublicClinicSummary = async (identifier) => {
+  const resolved = await resolvePublicClinicDoc(identifier);
+  if (!resolved) return null;
+  return { id: String(resolved.docId), slug: resolved.slug, name: resolved.name };
 };
 
 /**
@@ -686,6 +781,7 @@ export default {
   toMillis,
   clinicsApi,
   getPublicClinicSummary,
+  resolvePublicClinicDoc,
   appointmentsApi,
   patientsApi,
   marketingLeadsApi,

@@ -25,8 +25,25 @@ import {
   prescriptionsApi,
   patientPortalConfigApi,
   patientReviewsApi,
-  getPublicClinicSummary
+  getPublicClinicSummary,
+  resolvePublicClinicDoc,
+  validateDoctorLogin,
+  validateAssistantLogin
 } from './firebaseAdapter.js';
+
+const withTimeout = (promise, ms = 12000, errorMessage = 'انتهت مهلة الاتصال بالخادم') => {
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      const err = new Error(errorMessage);
+      err.code = 'TIMEOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId) clearTimeout(timerId);
+  });
+};
 
 /**
  * Patient Portal Storage Engine
@@ -141,6 +158,9 @@ class PatientPortalStorageEngine {
       },
       logoUrl: src.logoUrl || appearance.logo || clinic.logoUrl || clinic.logo || '',
       imageSettings: src.imageSettings && typeof src.imageSettings === 'object' ? src.imageSettings : {},
+      heroShowStats: src.heroShowStats !== false,
+      quickHoursText: src.quickHoursText || '',
+      quickFeeText: src.quickFeeText || '',
       heroStats: Array.isArray(src.heroStats) && src.heroStats.length > 0 ? src.heroStats : [
         { label: 'سنوات الخبرة', value: '10+', icon: 'Award' },
         { label: 'مرضى سعداء', value: '1500+', icon: 'Heart' },
@@ -180,70 +200,107 @@ class PatientPortalStorageEngine {
     };
   }
 
-  async resolvePortalConfig(clinicId, docIdOverride = null) {
+  /**
+   * Validate doctor PIN login
+   */
+  async validateDoctorLogin(slug, pin) {
+    return await validateDoctorLogin(slug, pin);
+  }
+
+  /**
+   * Validate assistant/secretary PIN login
+   */
+  async validateAssistantLogin(slug, pin, identifier) {
+    return await validateAssistantLogin(slug, pin, identifier);
+  }
+
+  async resolvePortalConfig(clinicId, docIdOverride = null, preloadedClinicDoc = null) {
     // Source of truth: clinics/{clinicId}.settings.patientPortalConfig
     const docKey = docIdOverride || clinicId;
     try {
-      const clinicDoc = (await clinicsApi.getById(docKey)) || (docKey !== clinicId ? await clinicsApi.getById(clinicId) : null);
+      const clinicDoc = preloadedClinicDoc
+        || (await clinicsApi.getById(docKey))
+        || (docKey !== clinicId ? await clinicsApi.getById(clinicId) : null);
       const fromClinic = clinicDoc?.settings?.patientPortalConfig;
       if (fromClinic && typeof fromClinic === 'object' && Object.keys(fromClinic).length > 0) {
         return this.normalizePortalConfig(fromClinic, clinicDoc);
       }
       // Fallback: dedicated patientPortalConfig collection
-      const fromCollection = await patientPortalConfigApi.getByClinicId(clinicId);
+      const fromCollection = await withTimeout(
+        patientPortalConfigApi.getByClinicId(clinicId),
+        6000,
+        'انتهت مهلة تحميل إعدادات البوابة'
+      ).catch(() => null);
       if (fromCollection && typeof fromCollection === 'object') {
         return this.normalizePortalConfig(fromCollection, clinicDoc || {});
       }
       return this.normalizePortalConfig({}, clinicDoc || {});
     } catch (e) {
       console.warn('resolvePortalConfig fallback:', e);
-      const fromCollection = await patientPortalConfigApi.getByClinicId(clinicId);
+      const fromCollection = await patientPortalConfigApi.getByClinicId(clinicId).catch(() => null);
       return fromCollection ? this.normalizePortalConfig(fromCollection, {}) : this.getDefaultConfig();
     }
   }
 
   /**
-   * Initialize the storage engine for a specific clinic
+   * Initialize the storage engine for a specific clinic (single round-trip)
    */
   async initialize(clinicSlugOrId) {
-    if (this.initialized && this.currentClinic?.slug === clinicSlugOrId) {
+    const key = String(clinicSlugOrId || '').trim();
+    if (
+      this.initialized &&
+      this.currentClinic &&
+      (this.currentClinic.slug === key || String(this.currentClinic.id) === key || String(this.currentClinic.docId) === key)
+    ) {
       return this;
     }
 
     try {
-      // Initialize Firebase
       initializeFirebase();
 
-      // Ensure anonymous auth for public reads
-      await ensureAnonymousAuth();
+      // Best-effort anonymous auth runs non-blocking so public clinic pages render immediately
+      ensureAnonymousAuth().catch(() => null);
 
-      // Resolve clinic
-      const clinicSummary = await getPublicClinicSummary(clinicSlugOrId);
-      if (!clinicSummary) {
-        throw new Error(`Clinic not found: ${clinicSlugOrId}`);
-      }
-
-      // Admin-created clinics carry a numeric `id` field inside clinics/{id}; doctor
-      // queries with that exact value/type. Doctor-created clinics use the raw doc id.
-      let canonicalClinicId = clinicSummary.id;
-      try {
-        const clinicDoc = await clinicsApi.getById(clinicSummary.id);
-        if (clinicDoc && clinicDoc.id !== undefined && clinicDoc.id !== null && String(clinicDoc.id) !== '') {
-          canonicalClinicId = clinicDoc.id;
-        }
-      } catch (e) {
-        console.warn('Using public clinic id fallback:', e?.message || e);
+      // Single clinic lookup with timeout guard so flaky networks never hang forever
+      const resolved = await withTimeout(
+        resolvePublicClinicDoc(key),
+        12000,
+        'انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى'
+      );
+      if (!resolved) {
+        const notFoundErr = new Error(`Clinic not found: ${key}`);
+        notFoundErr.code = 'CLINIC_NOT_FOUND';
+        throw notFoundErr;
       }
 
       this.currentClinic = {
-        id: canonicalClinicId,
-        docId: String(clinicSummary.id),
-        slug: clinicSummary.slug,
-        name: clinicSummary.name
+        id: resolved.id,
+        docId: resolved.docId,
+        slug: resolved.slug || resolved.docId,
+        name: resolved.name || '',
       };
 
-      // Source of truth: clinic.settings.patientPortalConfig, fallback: patientPortalConfig collection
-      this.clinicConfig = await this.resolvePortalConfig(this.currentClinic.id, this.currentClinic.docId);
+      // Normalize directly from the already-fetched clinic doc (zero extra clinic read!)
+      this.clinicConfig = await this.resolvePortalConfig(
+        this.currentClinic.id,
+        this.currentClinic.docId,
+        resolved.rawDoc
+      );
+
+      // Expose non-sensitive clinic fields for UI rendering
+      this._currentClinicPublicDoc = resolved.rawDoc
+        ? {
+            id: this.currentClinic.id,
+            docId: this.currentClinic.docId,
+            slug: this.currentClinic.slug,
+            name: resolved.rawDoc.name || '',
+            phone: resolved.rawDoc.phone || '',
+            address: resolved.rawDoc.address || '',
+            specialty: resolved.rawDoc.specialty || '',
+            logoUrl: resolved.rawDoc.logoUrl || '',
+            settings: resolved.rawDoc.settings || {},
+          }
+        : null;
 
       this.initialized = true;
       console.log(`Patient Portal initialized for clinic: ${this.currentClinic.name} (${this.currentClinic.slug})`);
@@ -449,21 +506,22 @@ class PatientPortalStorageEngine {
 
     const { name, phone, email, gender, dateOfBirth, area, notes, age } = patientData;
 
-    // Validate required fields
+        // Validate required fields
     const nameParts = (name || '').trim().split(/\s+/).filter(Boolean);
-    if (nameParts.length < 3 || !phone?.trim() || !email?.trim()) {
-      throw new Error('يرجى إدخال الاسم الثلاثي ورقم الهاتف والبريد الإلكتروني');
+    if (nameParts.length < 3 || !phone?.trim()) {
+      throw new Error('يرجى إدخال الاسم الثلاثي ورقم الهاتف بشكل صحيح');
     }
-    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email || '').trim());
-    if (!emailOk) {
-      throw new Error('يرجى إدخال بريد إلكتروني صحيح');
+    const normalizedEmail = (email || '').trim().toLowerCase();
+    if (normalizedEmail) {
+      const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
+      if (!emailOk) throw new Error('صيغة البريد الإلكتروني غير صحيحة — تأكد من إدخالها بشكل صحيح');
     }
 
     // Normalize phone (Egyptian mobile: 01xxxxxxxxx)
     const normalizedPhone = (phone || '').replace(/[^0-9]/g, '');
     const isEgyptianMobile = /^01[0-2,5][0-9]{8}$/.test(normalizedPhone);
     if (!isEgyptianMobile) {
-      throw new Error('رقم الهاتف غير صحيح. أدخل رقم موبايل مصري بصيغة 01xxxxxxxxx');
+      throw new Error('رقم الهاتف غير صحيح. يجب أن يكون رقم موبايل مصري يبدأ بـ 01xxxxxxxxx');
     }
 
     // Check if patient already exists in clinic
@@ -693,18 +751,18 @@ class PatientPortalStorageEngine {
    * Book an appointment
    * Prevents double-booking with atomic check-and-create
    */
-  async bookAppointment(appointmentData) {
-    if (!this.currentClinic) throw new Error('لم يتم تهيئة بوابة العيادة بعد');
-    if (!this.currentPatient) throw new Error('يرجى تسجيل بيانات المريض أولاً');
+    async bookAppointment(appointmentData) {
+    if (!this.currentClinic) throw new Error('العيادة غير مهيأة بعد');
+    if (!this.currentPatient) throw new Error('يجب تسجيل دخول المريض أولاً');
 
-    const { date, time, serviceId, doctorId, notes } = appointmentData || {};
-    if (!date || !time) throw new Error('يرجى اختيار التاريخ والوقت');
+    const { date, time, serviceId, doctorId, notes, reason, age, source } = appointmentData || {};
+    if (!date || !time) throw new Error('يرجى تحديد التاريخ والوقت');
 
     // Verify slot is still available (prevent double booking)
     const existingAppointments = await appointmentsApi.getByDate(this.currentClinic.id, date);
     const isBooked = (existingAppointments || []).some(a => String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled');
     if (isBooked) {
-      throw new Error('هذا الموعد لم يعد متاحًا، يرجى اختيار وقت آخر');
+      throw new Error('هذا الموعد تم حجزه للتو. اختر موعداً آخر من فضلك');
     }
 
     // Check patient doesn't have another appointment at same time
@@ -713,7 +771,27 @@ class PatientPortalStorageEngine {
       a.date === date && String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled'
     );
     if (patientConflict) {
-      throw new Error('لديك حجز آخر في نفس الموعد');
+      throw new Error('لديك موعد آخر مسجل في نفس هذا الوقت');
+    }
+
+    // Ensure the patient record exists in the clinic's patients collection —
+    // portal bookings must always surface in "إجمالي المرضى" / "مرضى جدد".
+    try {
+      const existingPatientDoc = await patientsApi.getById(this.currentPatient.id).catch(() => null);
+      if (!existingPatientDoc) {
+        await patientsApi.create(this.currentPatient.id, {
+          clinicId: this.currentClinic.id,
+          name: this.currentPatient.name || '',
+          phone: this.currentPatient.phone || '',
+          email: this.currentPatient.email || '',
+          age: this.currentPatient.age || '',
+          source: 'patient-portal',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      }
+    } catch (ensureErr) {
+      console.warn('ensure patient record failed (non-blocking):', ensureErr);
     }
 
     // Create appointment
@@ -726,6 +804,7 @@ class PatientPortalStorageEngine {
       patientName: this.currentPatient.name,
       patientPhone: this.currentPatient.phone,
       patientEmail: this.currentPatient.email || '',
+      patientAge: age || this.currentPatient.age || '',
       serviceId: serviceId || '',
       serviceName: '',
       price: '',
@@ -735,11 +814,11 @@ class PatientPortalStorageEngine {
       time,
       status: 'pending', // pending, confirmed, completed, cancelled, no_show
       notes: notes || '',
-      source: 'online',
+      reason: reason || notes || '',
+      source: source || 'online_portal',
       createdAt: Date.now(),
       updatedAt: Date.now()
     };
-
     // Enrich with service/doctor names if provided
     if (serviceId) {
       const service = (this.clinicConfig?.services || []).find(s => s.id === serviceId);
@@ -941,6 +1020,58 @@ class PatientPortalStorageEngine {
   }
 
   /**
+   * Real-time listener for ALL reviews of the current clinic
+   * (clinics/{clinicId}/reviews equivalent — top-level patientReviews
+   * collection filtered by clinicId).
+   */
+  onClinicReviewsChange(callback) {
+    if (!this.currentClinic) return () => {};
+
+    const unsubscribe = patientReviewsApi.onSnapshotByClinicId(this.currentClinic.id, (reviews) => {
+      callback(Array.isArray(reviews) ? reviews : []);
+    });
+
+    this.listeners.set('clinicReviews', unsubscribe);
+    return unsubscribe;
+  }
+
+  /**
+   * Submit a public review directly from the clinic landing page.
+   * Does not require a completed appointment — the clinic can moderate
+   * (delete) inappropriate reviews from the doctor dashboard.
+   */
+  async submitPortalReview(reviewData) {
+    if (!this.currentClinic) throw new Error('Not initialized');
+
+    const { name, rating, comment } = reviewData || {};
+    const cleanName = String(name || '').trim();
+    const cleanComment = String(comment || '').trim();
+    const numericRating = Math.min(5, Math.max(1, Number(rating) || 0));
+
+    if (!cleanName) throw new Error('يرجى إدخال الاسم');
+    if (!numericRating) throw new Error('يرجى اختيار تقييم بالنجوم');
+
+    const reviewId = `review-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const review = {
+      id: reviewId,
+      clinicId: this.currentClinic.id,
+      clinicName: this.currentClinic.name || '',
+      patientName: cleanName,
+      patientId: this.currentPatient?.id || '',
+      rating: numericRating,
+      comment: cleanComment,
+      verified: false,
+      source: 'portal',
+      // createdAt is set to serverTimestamp() by setDocument when omitted
+    };
+
+    await patientReviewsApi.create(reviewId, review);
+    this.fireCrossTabEvent('review:submitted', { review });
+
+    return review;
+  }
+
+  /**
    * Real-time listener for verified reviews
    */
   onVerifiedReviewsChange(callback) {
@@ -1058,11 +1189,36 @@ class PatientPortalStorageEngine {
    * Get clinic public info (for SEO, sharing)
    */
   async getClinicPublicInfo(clinicSlugOrId) {
-    const clinic = await getPublicClinicSummary(clinicSlugOrId);
-    if (!clinic) return null;
+    const key = String(clinicSlugOrId || '').trim();
+    const isCached =
+      this.initialized &&
+      this.currentClinic &&
+      (this.currentClinic.slug === key || String(this.currentClinic.id) === key || String(this.currentClinic.docId) === key);
 
-    const config = await patientPortalConfigApi.getByClinicId(clinic.id);
-    const reviews = await patientReviewsApi.getVerifiedByClinicId(clinic.id);
+    let clinic = isCached
+      ? (this._currentClinicPublicDoc || { ...this.currentClinic })
+      : null;
+
+    if (!clinic) {
+      const resolved = await withTimeout(resolvePublicClinicDoc(key), 10000).catch(() => null);
+      if (!resolved) return null;
+      clinic = {
+        id: resolved.id,
+        docId: resolved.docId,
+        slug: resolved.slug || resolved.docId,
+        name: resolved.name || '',
+        settings: resolved.rawDoc?.settings || {},
+      };
+    }
+
+    const config = isCached && this.clinicConfig
+      ? this.clinicConfig
+      : await withTimeout(patientPortalConfigApi.getByClinicId(clinic.id), 6000).catch(() => null);
+
+    const reviews = await withTimeout(
+      patientReviewsApi.getVerifiedByClinicId(clinic.id),
+      6000
+    ).catch(() => []);
 
     return {
       ...clinic,

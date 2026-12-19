@@ -35,25 +35,39 @@ export const PORTAL_THEMES = {
 export const DEFAULT_PORTAL_THEME_ID = 'emerald-white';
 export const PORTAL_THEME_OVERRIDE_KEY = 'portalThemeOverride';
 
+// 12 خطاً عربياً متنوعاً + خطان إنجليزيان عصريان (متطابقان مع لوحة الطبيب)
 export const PORTAL_FONT_OPTIONS = [
-  { id: 'Cairo', label: 'Cairo', family: "'Cairo', sans-serif" },
-  { id: 'Tajawal', label: 'Tajawal', family: "'Tajawal', sans-serif" },
-  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex Sans Arabic', family: "'IBM Plex Sans Arabic', sans-serif" },
-  { id: 'Almarai', label: 'Almarai', family: "'Almarai', sans-serif" },
-  { id: 'Readex Pro', label: 'Readex Pro', family: "'Readex Pro', sans-serif" },
+  { id: 'Aref Ruqaa', family: "'Aref Ruqaa', serif", label: 'رقعة — واضح وكلاسيكي', labelEn: 'Aref Ruqaa — Arabic calligraphy', weights: '400;700' },
+  { id: 'Cairo', family: "'Cairo', sans-serif", label: 'كايرو — عصري متوازن', labelEn: 'Cairo — Balanced modern', weights: '400;600;700' },
+  { id: 'Tajawal', family: "'Tajawal', sans-serif", label: 'تجوال — ناعم ومقروء', labelEn: 'Tajawal — Smooth & readable', weights: '400;500;700' },
+  { id: 'Almarai', family: "'Almarai', sans-serif", label: 'المراعي — هندسي واضح', labelEn: 'Almarai — Clear geometric', weights: '400;700' },
+  { id: 'Readex Pro', family: "'Readex Pro', sans-serif", label: 'ريدكس — حديث ونظيف', labelEn: 'Readex Pro — Modern & clean', weights: '400;600;700' },
+  { id: 'IBM Plex Sans Arabic', family: "'IBM Plex Sans Arabic', sans-serif", label: 'آي بي إم — تقني احترافي', labelEn: 'IBM Plex Sans Arabic — Technical', weights: '400;600;700' },
+  { id: 'Changa', family: "'Changa', sans-serif", label: 'تشانجا — عريض وبارز', labelEn: 'Changa — Wide & bold', weights: '400;600;700' },
+  { id: 'El Messiri', family: "'El Messiri', serif", label: 'المسيري — أنيق وكلاسيكي', labelEn: 'El Messiri — Elegant serif', weights: '400;600;700' },
+  { id: 'Lalezar', family: "'Lalezar', cursive", label: 'لاله زار — عرضي قوي', labelEn: 'Lalezar — Display strong', weights: '400' },
+  { id: 'Amiri', family: "'Amiri', serif", label: 'أميري — نسخ تقليدي فخم', labelEn: 'Amiri — Classic Naskh', weights: '400;700' },
+  { id: 'Noto Kufi Arabic', family: "'Noto Kufi Arabic', sans-serif", label: 'نوتو كوفي — رسمي متناسق', labelEn: 'Noto Kufi — Formal', weights: '400;600;700' },
+  { id: 'Rubik', family: "'Rubik', sans-serif", label: 'روبيك — دائري عصري', labelEn: 'Rubik — Rounded modern', weights: '400;600;700' },
+  { id: 'Vazirmatn', family: "'Vazirmatn', sans-serif", label: 'فازيرمتن — هندسي مرن', labelEn: 'Vazirmatn — Flexible geometric', weights: '400;600;700' },
+  { id: 'Plus Jakarta Sans', family: "'Plus Jakarta Sans', sans-serif", label: 'جاكارتا — إنجليزي عصري', labelEn: 'Plus Jakarta Sans — Modern Latin', weights: '400;600;700' },
+  { id: 'Inter', family: "'Inter', sans-serif", label: 'إنتر — إنجليزي احترافي', labelEn: 'Inter — Professional Latin', weights: '400;500;600;700' },
 ];
+
+export const PORTAL_ENGLISH_FONT_IDS = ['Plus Jakarta Sans', 'Inter'];
 
 const loadedFonts = new Set();
 export function ensurePortalFontLoaded(fontFamily) {
   if (typeof document === 'undefined') return;
-  const font = PORTAL_FONT_OPTIONS.find((f) => f.id === fontFamily)?.id || 'Cairo';
+  const entry = PORTAL_FONT_OPTIONS.find((f) => f.id === fontFamily) || PORTAL_FONT_OPTIONS[0];
+  const font = entry.id;
   if (loadedFonts.has(font)) return;
   const id = `portal-font-${font.replace(/\s+/g, '-').toLowerCase()}`;
   if (document.getElementById(id)) { loadedFonts.add(font); return; }
   const link = document.createElement('link');
   link.id = id;
   link.rel = 'stylesheet';
-  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(font).replace(/%20/g, '+')}:wght@400;500;600;700;800&display=swap`;
+  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(font).replace(/%20/g, '+')}:wght@${entry.weights || '400;600;700'}&display=swap`;
   document.head.appendChild(link);
   loadedFonts.add(font);
 }
@@ -103,9 +117,12 @@ export function resolvePortalTheme(config = {}) {
   const id = normalizePortalThemeId(config.themeId || config.appearance?.themeId);
   const base = PORTAL_THEMES[id];
   const appearance = config.appearance || {};
-  const primary = config.appearancePrimaryColor || appearance.primaryColor || base.colors.primary;
-  const accent = config.appearanceAccentColor || appearance.accentColor || config.appearanceSecondaryColor || appearance.secondaryColor || base.colors.accent;
-  const bg = config.appearanceBackgroundColor || appearance.backgroundColor || base.colors.bg;
+  // Dashboard appearance custom colors are synced into the portal config; keep
+  // a direct fallback to clinics.settings.theme for older saved configurations.
+  const dashboardTheme = config.theme || {};
+  const primary = config.appearancePrimaryColor || appearance.primaryColor || dashboardTheme.customPrimary || base.colors.primary;
+  const accent = config.appearanceAccentColor || appearance.accentColor || config.appearanceSecondaryColor || appearance.secondaryColor || dashboardTheme.customAccent || base.colors.accent;
+  const bg = config.appearanceBackgroundColor || appearance.backgroundColor || dashboardTheme.customBg || base.colors.bg;
   const dark = isDarkColor(bg);
   const surface = appearance.surfaceColor || (dark ? mix(bg, 'white', 0.08) : '#ffffff');
   const surfaceAlt = dark ? mix(bg, 'white', 0.13) : mix(primary, 'white', 0.94);

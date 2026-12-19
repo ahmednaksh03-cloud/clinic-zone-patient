@@ -31,6 +31,14 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
+const InstagramIcon = ({ className = 'w-5 h-5' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+    <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+  </svg>
+);
+
 const DAY_LABELS = {
   saturday: 'السبت',
   sunday: 'الأحد',
@@ -119,6 +127,10 @@ export default function PatientPortal({ clinicInfo }) {
   const [config, setConfig] = useState(null);
   const [reviews, setReviews] = useState([]);
   const [loadingReviews, setLoadingReviews] = useState(true);
+  const [showReviewModal, setShowReviewModal] = useState(false);
+  const [reviewForm, setReviewForm] = useState({ name: '', rating: 5, comment: '' });
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewMsg, setReviewMsg] = useState({ type: '', text: '' });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState('');
   const [now, setNow] = useState(() => new Date());
@@ -145,8 +157,13 @@ export default function PatientPortal({ clinicInfo }) {
       try {
         const portalConfig = await storageEngine.getConfig();
         if (mounted) {
-          setConfig(portalConfig || {});
-          applyPortalTheme(portalConfig || {});
+          // Dashboard appearance settings are the fallback source for brand colors.
+          const merged = {
+            ...(clinicInfo?.settings?.theme ? { theme: clinicInfo.settings.theme } : {}),
+            ...(portalConfig || {}),
+          };
+          setConfig(merged);
+          applyPortalTheme(merged);
         }
       } catch (e) {
         console.error('Failed to load portal config:', e);
@@ -166,16 +183,29 @@ export default function PatientPortal({ clinicInfo }) {
     };
 
     load();
+
+    // Live reviews stream — shows every review saved under the clinic
+    // (including the ones patients add from this page) in real time.
+    const unsubReviews = storageEngine.onClinicReviewsChange?.((rv) => {
+      if (!mounted) return;
+      setReviews(Array.isArray(rv) ? rv : []);
+      setLoadingReviews(false);
+    });
     const unsub = storageEngine.onConfigChange((next) => {
       if (mounted) {
-        setConfig(next || {});
-        applyPortalTheme(next || {});
+        const merged = {
+          ...(clinicInfo?.settings?.theme ? { theme: clinicInfo.settings.theme } : {}),
+          ...(next || {}),
+        };
+        setConfig(merged);
+        applyPortalTheme(merged);
       }
     });
 
     return () => {
       mounted = false;
       try { unsub?.(); } catch {}
+      try { unsubReviews?.(); } catch {}
     };
   }, [clinicInfo]);
 
@@ -184,7 +214,20 @@ export default function PatientPortal({ clinicInfo }) {
   const specialty = config?.specialty || config?.hero?.specialty || clinicInfo?.specialty || 'رعاية طبية متخصصة';
   const coverImage = config?.heroBackgroundImage || config?.hero?.backgroundImage || clinicInfo?.bannerUrl || '';
   const doctorImage = config?.doctorImage || config?.hero?.doctorImage || '';
-  const logo = config?.logoUrl || config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '';
+    const logo = config?.logoUrl || config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '';
+  useEffect(() => {
+    const fontName = config?.appearanceFontFamily || config?.appearance?.fontFamily;
+    if (fontName && typeof document !== 'undefined') {
+      document.documentElement.style.setProperty('--portal-font-family', `'${fontName}', sans-serif`);
+      if (!document.getElementById('cz-portal-google-fonts')) {
+        const link = document.createElement('link');
+        link.id = 'cz-portal-google-fonts';
+        link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&family=Cairo:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap';
+        document.head.appendChild(link);
+      }
+    }
+  }, [config?.appearanceFontFamily, config?.appearance?.fontFamily]);
   const doctorBio = config?.doctorBio || config?.hero?.doctorBio || '';
   const doctorQualifications = config?.doctorQualifications || config?.hero?.doctorQualifications || '';
   const services = useMemo(() => normalizeServices(config), [config]);
@@ -201,6 +244,34 @@ export default function PatientPortal({ clinicInfo }) {
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
   const servicesVisible = (config?.features?.showServices ?? config?.servicesEnabled ?? true) !== false;
   const reviewsVisible = (config?.features?.showReviews ?? config?.featuresReviews ?? true) !== false;
+
+  const reviewsAvg = useMemo(() => (
+    reviews.length > 0
+      ? reviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0) / reviews.length
+      : 0
+  ), [reviews]);
+
+  const handleSubmitReview = async (e) => {
+    e?.preventDefault?.();
+    if (submittingReview) return;
+    setReviewMsg({ type: '', text: '' });
+    try {
+      setSubmittingReview(true);
+      await storageEngine.submitPortalReview({
+        name: reviewForm.name,
+        rating: reviewForm.rating,
+        comment: reviewForm.comment,
+      });
+      setReviewForm({ name: '', rating: 5, comment: '' });
+      setReviewMsg({ type: 'success', text: 'تم إرسال تقييمك بنجاح، شكراً لك!' });
+      window.setTimeout(() => setShowReviewModal(false), 1200);
+    } catch (err) {
+      console.error('Submit review error:', err);
+      setReviewMsg({ type: 'error', text: err?.message || 'فشل إرسال التقييم، حاول مرة أخرى' });
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
   const workingHoursVisible = (config?.workingHoursEnabled ?? true) !== false;
   const currentDayKey = JS_DAY_TO_KEY[now.getDay()];
   const todayHours = workingHours?.[currentDayKey] || {};
@@ -230,14 +301,29 @@ export default function PatientPortal({ clinicInfo }) {
   const doctorImgPos = imgCfg.doctorPosition === 'center' ? 'object-center' : 'object-top';
   const galleryAspectClass = imgCfg.galleryAspect === '16/9' ? 'aspect-video' : imgCfg.galleryAspect === '1/1' ? 'aspect-square' : 'aspect-[4/3]';
 
+  const defaultHeroStats = useMemo(() => [
+    { id: crypto.randomUUID(), label: 'سنوات الخبرة', value: '10+', icon: 'Award' },
+    { id: crypto.randomUUID(), label: 'مرضى سعداء', value: '1500+', icon: 'Heart' },
+    { id: crypto.randomUUID(), label: 'تقييم المرضى', value: reviews.length > 0 ? '4.9 ★' : 'رعاية مميزة', icon: 'Star' },
+  ], [reviews.length]);
+
+  // Stats come straight from the doctor's saved configuration and update live.
   const statsList = useMemo(() => {
-    const raw = Array.isArray(config?.heroStats) && config.heroStats.length > 0 ? config.heroStats : [
-      { label: 'سنوات الخبرة', value: '10+', icon: 'Award' },
-      { label: 'مرضى سعداء', value: '1500+', icon: 'Heart' },
-      { label: 'تقييم المرضى', value: reviews.length > 0 ? '4.9 ★' : 'رعاية مميزة', icon: 'Star' },
-    ];
-    return raw.slice(0, 4);
-  }, [config?.heroStats, reviews.length]);
+    const configured = Array.isArray(config?.heroStats) ? config.heroStats : [];
+    const source = configured.length > 0
+      ? configured
+      : (config?.heroEnabled === false ? [] : defaultHeroStats);
+    return source
+      .filter((stat) => stat && stat.visible !== false)
+      .map((stat, index) => ({
+        id: String(stat.id || `stat_${index + 1}`),
+        label: String(stat.label ?? ''),
+        value: String(stat.value ?? ''),
+        icon: typeof stat.icon === 'string' && stat.icon
+          ? stat.icon
+          : ['Award', 'Heart', 'Star'][index % 3],
+      }));
+  }, [config, defaultHeroStats]);
 
   const scrollTo = (key) => {
     const el = sectionRefs[key]?.current;
@@ -491,21 +577,24 @@ export default function PatientPortal({ clinicInfo }) {
                 )}
               </div>
 
-              {/* Stats Cards */}
-              {config?.heroShowStats !== false && (
-                <div className="grid grid-cols-3 gap-3 pt-2 max-w-xl">
-                  {statsList.slice(0, 3).map((stat, idx) => {
-                    const StatIcon = resolveIcon(stat.icon, idx === 0 ? Award : idx === 1 ? Heart : Star);
+              {/* Stats Cards — rendered dynamically from doctor settings */}
+              {config?.heroShowStats !== false && statsList.length > 0 && (
+                <div className="grid grid-cols-2 gap-3 pt-2 max-w-xl">
+                  {statsList.map((stat, index) => {
+                    const StatIcon = resolveIcon(
+                      stat.icon,
+                      [Award, Heart, Star][index % 3]
+                    );
                     return (
                       <div
-                        key={idx}
+                        key={stat.id}
                         className="rounded-2xl border p-3.5 shadow-sm backdrop-blur-md transition-transform hover:-translate-y-0.5"
                         style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
                       >
                         <div className="flex items-center justify-between gap-2 mb-1.5">
                           <span
                             className="w-7 h-7 rounded-lg flex items-center justify-center"
-                            style={{ backgroundColor: idx % 2 === 0 ? 'var(--portal-soft)' : 'var(--portal-accentSoft, var(--portal-soft))', color: idx % 2 === 0 ? 'var(--portal-primary)' : 'var(--portal-accent)' }}
+                            style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}
                           >
                             <StatIcon className="w-4 h-4" />
                           </span>
@@ -631,7 +720,7 @@ export default function PatientPortal({ clinicInfo }) {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>مدة الكشف المتوقعة</p>
-              <p className="text-sm font-bold" style={{ color: 'var(--portal-text)' }}>{consultationDuration} دقيقة</p>
+              <p className="text-sm font-bold" style={{ color: 'var(--portal-text)' }}>{config?.quickFeeText || `${consultationDuration} دقيقة`}</p>
             </div>
           </div>
 
@@ -750,7 +839,7 @@ export default function PatientPortal({ clinicInfo }) {
               لم يتم إضافة خدمات بعد. يمكنك الحجز العام من زر "احجز موعدًا".
             </div>
           ) : (
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <div className="grid grid-cols-2 gap-4">
               {services.map((service, idx) => {
                 const name = service.name || service.title || `خدمة ${idx + 1}`;
                 const priceInfo = storageEngine.getServicePriceDisplay(service);
@@ -794,7 +883,7 @@ export default function PatientPortal({ clinicInfo }) {
                       <div className="mt-5 pt-4 border-t flex items-center justify-between gap-3" style={{ borderColor: 'var(--portal-border)' }}>
                         <span className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--portal-muted)' }}>
                           <Clock className="w-3.5 h-3.5" style={{ color: palette.badgeText }} />
-                          {service.duration ? `${service.duration} دقيقة` : `${consultationDuration} دقيقة`}
+                          {service.duration ? `${service.duration} دقيقة` : `${config?.quickFeeText || `${consultationDuration} دقيقة`}`}
                         </span>
                         <button
                           onClick={() => handleBookService(service.id)}
@@ -916,7 +1005,7 @@ export default function PatientPortal({ clinicInfo }) {
               >
                 <div className="flex items-center gap-2 text-sm">
                   <Stethoscope className="w-4 h-4" style={{ color: 'var(--portal-primary)' }} />
-                  <span className="font-bold" style={{ color: 'var(--portal-text)' }}>مدة الكشف التقريبية: {consultationDuration} دقيقة</span>
+                  <span className="font-bold" style={{ color: 'var(--portal-text)' }}>مدة الكشف التقريبية: {config?.quickFeeText || `${consultationDuration} دقيقة`}</span>
                 </div>
                 <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>
                   تُعرض المواعيد بصيغة صباحاً / مساءً حسب جدول العيادة.
@@ -989,6 +1078,29 @@ export default function PatientPortal({ clinicInfo }) {
                     </div>
                   </div>
                 )}
+                {instagramUrl && (
+                  <a
+                    href={instagramUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="group flex items-center gap-3 p-3 rounded-2xl border transition-all duration-300 hover:scale-[1.02] hover:shadow-lg hover:-translate-y-0.5"
+                    style={{
+                      background: 'linear-gradient(135deg, var(--portal-primary) 0%, var(--portal-primaryDark, var(--portal-primary)) 100%)',
+                      borderColor: 'var(--portal-primary)',
+                    }}
+                  >
+                    <span className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-6">
+                      <InstagramIcon className="w-5 h-5 text-white" />
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block font-extrabold text-sm" style={{ color: 'var(--portal-contrast, #fff)' }}>تابعنا على إنستجرام</span>
+                      <span className="block text-[11px] opacity-80 truncate" dir="ltr" style={{ color: 'var(--portal-contrast, #fff)' }}>
+                        {instagramUrl.replace(/^https?:\/\/(www\.)?instagram\.com\//, '@').replace(/\/$/, '')}
+                      </span>
+                    </span>
+                    <ExternalLink className="w-4 h-4 shrink-0 opacity-70 transition-transform duration-300 group-hover:translate-x-1 group-hover:-translate-y-1" style={{ color: 'var(--portal-contrast, #fff)' }} />
+                  </a>
+                )}
                 <div className="flex flex-wrap gap-3 pt-1">
                   {mapUrl && (
                     <a href={mapUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
@@ -998,11 +1110,6 @@ export default function PatientPortal({ clinicInfo }) {
                   {facebookUrl && (
                     <a href={facebookUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
                       <ExternalLink className="w-3.5 h-3.5" /> Facebook
-                    </a>
-                  )}
-                  {instagramUrl && (
-                    <a href={instagramUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
-                      <ExternalLink className="w-3.5 h-3.5" /> Instagram
                     </a>
                   )}
                 </div>
@@ -1029,11 +1136,31 @@ export default function PatientPortal({ clinicInfo }) {
       {/* Reviews */}
       {reviewsVisible && (
         <section className="max-w-6xl mx-auto px-4 pb-14">
-          <div className="flex items-center gap-2.5 mb-5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-accent)' }}>
-              <Star className="w-5 h-5" />
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-accent)' }}>
+                <Star className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-xl md:text-2xl font-extrabold" style={{ color: 'var(--portal-text)' }}>آراء المرضى</h3>
+                {reviews.length > 0 && (
+                  <p className="text-xs mt-0.5 flex items-center gap-1" style={{ color: 'var(--portal-muted)' }}>
+                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                    <span className="font-bold" style={{ color: 'var(--portal-text)' }}>{reviewsAvg.toFixed(1)}</span>
+                    من {reviews.length} {reviews.length === 1 ? 'رأي' : 'آراء'}
+                  </p>
+                )}
+              </div>
             </div>
-            <h3 className="text-xl md:text-2xl font-extrabold" style={{ color: 'var(--portal-text)' }}>آراء المرضى</h3>
+            <button
+              type="button"
+              onClick={() => { setReviewMsg({ type: '', text: '' }); setShowReviewModal(true); }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold shadow-sm transition-transform hover:scale-[1.02]"
+              style={{ background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark))', color: 'var(--portal-contrast)' }}
+            >
+              <Star className="w-4 h-4" />
+              أضف رأيك وتقييمك
+            </button>
           </div>
           {loadingReviews ? (
             <div className="rounded-3xl border p-6 text-sm" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-muted)' }}>
@@ -1041,14 +1168,14 @@ export default function PatientPortal({ clinicInfo }) {
             </div>
           ) : reviews.length === 0 ? (
             <div className="rounded-3xl border p-6 text-sm" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-muted)' }}>
-              لا توجد تقييمات موثقة بعد.
+              لا توجد تقييمات بعد — كن أول من يشاركنا رأيه!
             </div>
           ) : (
             <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {reviews.slice(0, 6).map((r) => (
+              {reviews.map((r) => (
                 <div key={r.id} className="rounded-3xl border p-5 shadow-sm" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}>
                   <div className="flex items-center justify-between mb-2">
-                    <p className="font-bold" style={{ color: 'var(--portal-text)' }}>{r.patientName || 'مريض'}</p>
+                    <p className="font-bold" style={{ color: 'var(--portal-text)' }}>{r.patientName || r.name || 'مريض'}</p>
                     <div className="flex items-center gap-0.5 text-amber-400">
                       {Array.from({ length: 5 }).map((_, i) => (
                         <Star key={i} className={`w-4 h-4 ${i < Number(r.rating || 0) ? 'fill-current' : 'opacity-30'}`} />
@@ -1056,6 +1183,11 @@ export default function PatientPortal({ clinicInfo }) {
                     </div>
                   </div>
                   <p className="text-sm leading-7" style={{ color: 'var(--portal-muted)' }}>{r.comment || 'تجربة جيدة وخدمة محترمة.'}</p>
+                  {r.createdAt && (
+                    <p className="text-[11px] mt-3" style={{ color: 'var(--portal-muted)' }}>
+                      {new Date(typeof r.createdAt?.toMillis === 'function' ? r.createdAt.toMillis() : r.createdAt).toLocaleDateString('ar-EG')}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -1092,6 +1224,95 @@ export default function PatientPortal({ clinicInfo }) {
           </div>
         </div>
       </footer>
+
+      {/* Add Review Modal */}
+      <AnimatePresence>
+        {showReviewModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setShowReviewModal(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              className="w-full max-w-md rounded-3xl border p-6 shadow-2xl"
+              style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-5">
+                <h3 className="text-lg font-extrabold" style={{ color: 'var(--portal-text)' }}>أضف رأيك وتقييمك</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowReviewModal(false)}
+                  className="p-2 rounded-xl hover:opacity-70"
+                  style={{ color: 'var(--portal-muted)' }}
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <form onSubmit={handleSubmitReview} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-semibold mb-1.5" style={{ color: 'var(--portal-text)' }}>الاسم</label>
+                  <input
+                    type="text"
+                    value={reviewForm.name}
+                    onChange={(e) => setReviewForm((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="اسمك الكريم"
+                    className="w-full px-4 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)', color: 'var(--portal-text)' }}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-1.5" style={{ color: 'var(--portal-text)' }}>تقييمك</label>
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setReviewForm((p) => ({ ...p, rating: n }))}
+                        className="p-1 transition-transform hover:scale-110"
+                        aria-label={`تقييم ${n} نجوم`}
+                      >
+                        <Star className={`w-7 h-7 ${n <= reviewForm.rating ? 'fill-amber-400 text-amber-400' : 'text-gray-400 opacity-40'}`} />
+                      </button>
+                    ))}
+                    <span className="text-xs font-bold mr-2" style={{ color: 'var(--portal-muted)' }}>{reviewForm.rating} / 5</span>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-1.5" style={{ color: 'var(--portal-text)' }}>رأيك / تجربتك</label>
+                  <textarea
+                    value={reviewForm.comment}
+                    onChange={(e) => setReviewForm((p) => ({ ...p, comment: e.target.value }))}
+                    placeholder="شاركنا تجربتك مع العيادة..."
+                    rows={4}
+                    className="w-full px-4 py-2.5 rounded-xl border text-sm outline-none resize-none"
+                    style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)', color: 'var(--portal-text)' }}
+                  />
+                </div>
+                {reviewMsg.text && (
+                  <p className={`text-sm font-semibold ${reviewMsg.type === 'error' ? 'text-red-500' : 'text-emerald-600'}`}>
+                    {reviewMsg.text}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={submittingReview}
+                  className="w-full py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50"
+                  style={{ background: 'linear-gradient(135deg, var(--portal-primary), var(--portal-primaryDark))', color: 'var(--portal-contrast)' }}
+                >
+                  {submittingReview ? 'جارٍ الإرسال...' : 'إرسال التقييم'}
+                </button>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Lightbox */}
       <AnimatePresence>
