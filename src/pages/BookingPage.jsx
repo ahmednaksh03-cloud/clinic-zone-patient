@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -23,62 +23,56 @@ import {
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
 
-// Canvas-based image compression for medical attachments
+// Reliable async Canvas image compression for optional medical attachments (<= 90 KB)
+// Small payloads keep Firestore documents light and prevent mobile memory spikes.
 const MAX_WIDTH = 800;
 const MAX_HEIGHT = 800;
-const MAX_SIZE = 2 * 1024 * 1024; // 2MB
+const MAX_DATA_URL_BYTES = 90 * 1024;
 
-const compressImage = (file) => {
-  return new Promise((resolve) => {
+const compressImageToDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    if (!file || !file.type?.startsWith('image/')) {
+      reject(new Error('يرجى اختيار صورة صالحة (JPG / PNG / WebP)'));
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = async (e) => {
-      const img = new Image();
+    reader.onload = (e) => {
+      const img = new window.Image();
       img.onload = () => {
         let { width, height } = img;
-        // Calculate new dimensions maintaining aspect ratio
-        if (width > height) {
-          if (width > MAX_WIDTH) {
-            height = (height * MAX_WIDTH) / width;
-            width = MAX_WIDTH;
-          }
-        } else {
-          if (height > MAX_HEIGHT) {
-            width = (width * MAX_HEIGHT) / height;
-            height = MAX_HEIGHT;
-          }
+        if (width > MAX_WIDTH || height > MAX_HEIGHT) {
+          const ratio = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
         }
-        // Resize to maximum dimensions
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-        // Convert to blob with quality adjustment
-        let quality = 0.92;
-        const maxIterations = 10;
-        let attempts = 0;
-        let blob = null;
-        do {
-          canvas.toBlob((b) => {
-            blob = b;
-          }, 'image/jpeg', quality);
-          quality -= 0.05;
-          attempts++;
-        } while (!blob && quality > 0.1 && attempts < maxIterations);
-        if (blob && blob.size <= MAX_SIZE) {
-          resolve(blob);
-        } else if (blob) {
-          // Size still too large, try with lower quality
-          resolve(blob);
-        } else {
-          resolve(file);
+        let dimScale = 1;
+        let best = '';
+        for (let pass = 0; pass < 4; pass++) {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(width * dimScale));
+          canvas.height = Math.max(1, Math.round(height * dimScale));
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          for (const q of [0.8, 0.66, 0.52, 0.38]) {
+            const out = canvas.toDataURL('image/jpeg', q);
+            if (!best || out.length < best.length) best = out;
+            if (out.length <= MAX_DATA_URL_BYTES) {
+              resolve({ name: file.name, type: 'image/jpeg', size: out.length, dataUrl: out });
+              return;
+            }
+          }
+          dimScale *= 0.75;
         }
+        resolve({ name: file.name, type: 'image/jpeg', size: best.length, dataUrl: best });
       };
-      img.src = e.target.result;
+      img.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+      img.src = e.target?.result;
     };
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
     reader.readAsDataURL(file);
   });
-};
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_LABELS = { saturday: 'السبت', sunday: 'الأحد', monday: 'الاثنين', tuesday: 'الثلاثاء', wednesday: 'الأربعاء', thursday: 'الخميس', friday: 'الجمعة' };
@@ -102,8 +96,11 @@ function fmtTimeAr(timeStr) {
   const hour12 = h % 12 || 12;
   return `${hour12}:${String(m || 0).padStart(2, '0')} ${suffix}`;
 }
+function toLatinDigits(str) {
+  return String(str || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+}
 function isValidEgyptPhone(phone) {
-  return /^01[0-2,5][0-9]{8}$/.test(String(phone || '').replace(/[^0-9]/g, ''));
+  return /^01[0125][0-9]{8}$/.test(toLatinDigits(phone).replace(/[^0-9]/g, ''));
 }
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
@@ -139,6 +136,7 @@ export default function BookingPage({ clinicInfo }) {
   const [availableSlots, setAvailableSlots] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedTime, setSelectedTime] = useState('');
+  const attachmentsRef = useRef(null);
 
   useEffect(() => {
     let mounted = true;
@@ -287,11 +285,11 @@ export default function BookingPage({ clinicInfo }) {
 
     const validatePatient = () => {
     const name = patientData.name.trim();
-    const phone = patientData.phone.replace(/[^0-9]/g, '');
+    const phone = toLatinDigits(patientData.phone).replace(/[^0-9]/g, '');
     const email = patientData.email.trim();
     const parts = name.split(/\s+/).filter(Boolean);
-    if (parts.length < 3) return 'يرجى إدخال الاسم الثلاثي كاملاً (الاسم + الأب + الجد).';
-    if (!isValidEgyptPhone(phone)) return 'يرجى إدخال رقم هاتف مصري صحيح (01xxxxxxxxx).';
+    if (parts.length < 2) return 'يرجى إدخال الاسم بالكامل (الاسم الأول واسم العائلة على الأقل).';
+    if (!isValidEgyptPhone(phone)) return 'يرجى إدخال رقم موبايل مصري صحيح (010 / 011 / 012 / 015).';
     if (email && !isValidEmail(email)) return 'يرجى إدخال بريد إلكتروني صحيح.';
     return '';
   };
@@ -306,9 +304,9 @@ export default function BookingPage({ clinicInfo }) {
       await storageEngine.capturePatientLead({
         ...patientData,
         name: patientData.name.trim(),
-        phone: patientData.phone.replace(/[^0-9]/g, ''),
+        phone: toLatinDigits(patientData.phone).replace(/[^0-9]/g, ''),
         email: patientData.email.trim().toLowerCase(),
-        age: patientData.age || '',
+        age: toLatinDigits(patientData.age).replace(/[^0-9]/g, ''),
         notes: patientData.notes || '',
       });
       setStep(2);
@@ -328,22 +326,28 @@ export default function BookingPage({ clinicInfo }) {
 
     setSubmitting(true);
     try {
-      // ensure lead/patient exists before confirm
-      await storageEngine.capturePatientLead({
-        ...patientData,
-        name: patientData.name.trim(),
-        phone: patientData.phone.replace(/[^0-9]/g, ''),
-        email: patientData.email.trim().toLowerCase(),
-      });
+      // Ensure patient session exists (skip redundant write if already captured with same phone)
+      const normalizedPhone = toLatinDigits(patientData.phone).replace(/[^0-9]/g, '');
+      const currentPatient = storageEngine.getCurrentPatient();
+      if (!currentPatient || currentPatient.phone !== normalizedPhone) {
+        await storageEngine.capturePatientLead({
+          ...patientData,
+          name: patientData.name.trim(),
+          phone: normalizedPhone,
+          email: patientData.email.trim().toLowerCase(),
+          age: toLatinDigits(patientData.age).replace(/[^0-9]/g, ''),
+        });
+      }
 
       const appointment = await storageEngine.bookAppointment({
         date: selectedDate,
         time: selectedTime,
         serviceId: selectedService || '',
         reason: patientData.reason || '',
-        age: patientData.age || '',
+        age: toLatinDigits(patientData.age).replace(/[^0-9]/g, ''),
         notes: [patientData.reason, patientData.notes].filter(Boolean).join(' | '),
         source: 'online_portal',
+        attachments: patientData.attachments || [],
       });
       setSuccessAppointment(appointment);
       setStep(4);
@@ -399,10 +403,10 @@ export default function BookingPage({ clinicInfo }) {
             const active = step === s.n || (step === 4 && s.n === 3);
             const done = step > s.n || (step === 4 && s.n === 3);
             return (
-              <div key={s.n} className={`rounded-xl border px-3 py-3 text-sm ${active ? 'border-primary-300 bg-primary-50 dark:bg-primary-900/10 dark:border-primary-800' : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900'}`}>
-                <div className="flex items-center gap-2">
-                  <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${done ? 'bg-primary-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'}`}>{done ? '✓' : s.n}</span>
-                  <span className={active ? 'font-semibold text-primary-700 dark:text-primary-300' : 'text-gray-600 dark:text-gray-300'}>{s.label}</span>
+              <div key={s.n} className={`rounded-xl border px-2 sm:px-3 py-2.5 sm:py-3 text-xs sm:text-sm ${active ? 'border-primary-300 bg-primary-50 dark:bg-primary-900/10 dark:border-primary-800' : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900'}`}>
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <span className={`w-5 h-5 sm:w-6 sm:h-6 shrink-0 rounded-full flex items-center justify-center text-[11px] sm:text-xs font-bold ${done ? 'bg-primary-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'}`}>{done ? '✓' : s.n}</span>
+                  <span className={`truncate ${active ? 'font-semibold text-primary-700 dark:text-primary-300' : 'text-gray-600 dark:text-gray-300'}`}>{s.label}</span>
                 </div>
               </div>
             );
@@ -434,16 +438,16 @@ export default function BookingPage({ clinicInfo }) {
               <form onSubmit={handlePatientSubmit} className="space-y-4">
                 <div className="grid md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium mb-2">الاسم الثلاثي <span className="text-red-500">*</span></label>
+                    <label className="block text-sm font-medium mb-2">الاسم الكامل <span className="text-red-500">*</span></label>
                     <input className="glass-input" value={patientData.name} onChange={(e) => setPatientData(p => ({ ...p, name: e.target.value }))} placeholder="مثال: أحمد محمد علي" required />
                   </div>
                   <div>
                     <label className="block text-sm font-medium mb-2">رقم الموبايل (مصر) <span className="text-red-500">*</span></label>
-                    <input className="glass-input" dir="ltr" value={patientData.phone} onChange={(e) => setPatientData(p => ({ ...p, phone: e.target.value }))} placeholder="01xxxxxxxxx" required />
+                    <input className="glass-input" dir="ltr" inputMode="tel" value={patientData.phone} onChange={(e) => setPatientData(p => ({ ...p, phone: e.target.value }))} placeholder="01xxxxxxxxx" required />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-2">البريد الإلكتروني <span className="text-red-500">*</span></label>
-                    <input type="email" className="glass-input" dir="ltr" value={patientData.email} onChange={(e) => setPatientData(p => ({ ...p, email: e.target.value }))} placeholder="name@example.com" required />
+                    <label className="block text-sm font-medium mb-2">البريد الإلكتروني (اختياري)</label>
+                    <input type="email" className="glass-input" dir="ltr" value={patientData.email} onChange={(e) => setPatientData(p => ({ ...p, email: e.target.value }))} placeholder="name@example.com" />
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -593,36 +597,39 @@ export default function BookingPage({ clinicInfo }) {
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">يمكنك رفع صور الأشعة أو الوثائق الطبية (الحد الأقصى 2 ميجابايت)</p>
                   <div className="flex flex-col gap-2">
                     <input
+                      id="booking-attachments-input"
                       type="file"
-                      accept="image/*,.pdf,.jpg,.png"
+                      accept="image/*"
                       multiple
                       className="hidden"
                       ref={attachmentsRef}
-                      onChange={(e) => {
-                        if (!e.target.files || e.target.files.length === 0) return;
-                        const files = Array.from(e.target.files).filter(f => f.size <= 2 * 1024 * 1024);
-                        if (files.length === 0) {
-                          setError('الملف يتجاوز الحد المسموح (2 ميجابايت)');
+                      onChange={async (e) => {
+                        const selectedFiles = Array.from(e.target.files || []);
+                        e.target.value = '';
+                        if (selectedFiles.length === 0) return;
+                        const remaining = 3 - (patientData.attachments?.length || 0);
+                        if (remaining <= 0) {
+                          setError('الحد الأقصى 3 صور مرفقة للحجز الواحد');
                           return;
                         }
-                        // Compress each image
-                        Promise.all(files.map(compressImage)).then(compressedFiles => {
-                          setPatientData(p => ({
+                        try {
+                          const compressed = await Promise.all(
+                            selectedFiles.slice(0, remaining).map(compressImageToDataUrl)
+                          );
+                          setPatientData((p) => ({
                             ...p,
-                            attachments: [...p.attachments, ...compressedFiles.map(f => ({
-                              name: f.name,
-                              type: f.type,
-                              size: f.size,
-                              url: URL.createObjectURL(f)
-                            }))],
-                            attachmentFiles: [...p.attachmentFiles, ...files]
+                            attachments: [...(p.attachments || []), ...compressed],
+                            attachmentFiles: [...(p.attachmentFiles || []), ...selectedFiles.slice(0, remaining)],
                           }));
-                        });
+                          setError('');
+                        } catch (imgErr) {
+                          setError(imgErr?.message || 'تعذر معالجة الصورة المرفقة');
+                        }
                       }}
                     />
-                    <label className="btn-secondary px-4 py-2 rounded text-sm flex items-center gap-2 cursor-pointer">
+                    <label htmlFor="booking-attachments-input" className="btn-secondary px-4 py-2 rounded-xl text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
                       <Image className="w-4 h-4" />
-                      رفع ملف طبي
+                      رفع صورة طبية (حتى 3 صور)
                     </label>
                     {patientData.attachmentFiles.length > 0 && (
                       <div className="flex flex-wrap gap-2">
@@ -728,8 +735,8 @@ export default function BookingPage({ clinicInfo }) {
 
               <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/40 p-5 text-right mb-6 space-y-3">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm text-gray-500 flex items-center gap-2"><Hash className="w-4 h-4" /> رقم مرجعي</span>
-                  <span className="font-mono font-bold text-primary-700 dark:text-primary-300" dir="ltr">{successAppointment.id}</span>
+                  <span className="text-sm text-gray-500 flex items-center gap-2 shrink-0"><Hash className="w-4 h-4" /> رقم مرجعي</span>
+                  <span className="font-mono text-xs sm:text-sm font-bold text-primary-700 dark:text-primary-300 break-all text-left" dir="ltr">{successAppointment.id}</span>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm text-gray-500">التاريخ</span>
@@ -749,7 +756,23 @@ export default function BookingPage({ clinicInfo }) {
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-3 justify-center">
+              <div className="flex flex-col sm:flex-row gap-3 justify-center flex-wrap">
+                {(() => {
+                  const rawWa = String(config?.contact?.whatsapp || config?.contact?.phone || clinicInfo?.phone || '').replace(/\D/g, '');
+                  if (!rawWa) return null;
+                  const waPhone = rawWa.startsWith('00') ? rawWa.slice(2) : rawWa.startsWith('01') && rawWa.length === 11 ? `2${rawWa}` : rawWa.startsWith('0') ? `20${rawWa.slice(1)}` : rawWa;
+                  const waText = `مرحباً، تم إرسال طلب حجز أونلاين:\nالاسم: ${successAppointment.patientName}\nالهاتف: ${successAppointment.patientPhone}\nالتاريخ: ${successAppointment.date}\nالوقت: ${fmtTimeAr(successAppointment.time)}\nرقم مرجعي: ${successAppointment.id}`;
+                  return (
+                    <a
+                      href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waText)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-6 py-3 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Phone className="w-4 h-4" /> إرسال تأكيد للعيادة عبر واتساب
+                    </a>
+                  );
+                })()}
                 <Link to={`/clinic/${clinicInfo?.slug}/dashboard`} className="btn-primary px-6 py-3 justify-center">متابعة مواعيدي</Link>
                 <Link to={`/clinic/${clinicInfo?.slug}`} className="btn-secondary px-6 py-3 justify-center">العودة للصفحة الرئيسية</Link>
               </div>

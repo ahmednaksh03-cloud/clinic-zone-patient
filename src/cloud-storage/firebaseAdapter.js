@@ -512,63 +512,78 @@ export const clinicsApi = {
   }, [queryWhere('slug', '==', slug)])
 };
 
+// Query helper matching both string and numeric representations of clinicId
+// so legacy numeric clinicId docs and new string clinicId docs always match.
+const clinicIdWhere = (clinicId) => {
+  const s = String(clinicId ?? '').trim();
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (Number.isSafeInteger(n)) {
+      return where('clinicId', 'in', [s, n]);
+    }
+  }
+  return where('clinicId', '==', s);
+};
+
+const matchesClinicId = (doc, clinicId) => String(doc?.clinicId ?? '') === String(clinicId ?? '');
+
 // Appointments
 export const appointmentsApi = {
   getAll: async () => {
     try {
       const docs = await getDocuments(COLLECTIONS.APPOINTMENTS);
       return docs.sort((a, b) => {
-        const dateCompare = (b.date || '').localeCompare(a.date || '');
+        const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
         if (dateCompare !== 0) return dateCompare;
-        return (b.time || '').localeCompare(a.time || '');
+        return String(b.time || '').localeCompare(String(a.time || ''));
       });
     } catch { return []; }
   },
   getById: (id) => getDocument(COLLECTIONS.APPOINTMENTS, id),
   getByClinicId: async (clinicId) => {
-    const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('clinicId', '==', clinicId)]);
+    const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [clinicIdWhere(clinicId)]);
     return docs.sort((a, b) => {
-      const dateCompare = (b.date || '').localeCompare(a.date || '');
+      const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
       if (dateCompare !== 0) return dateCompare;
-      return (b.time || '').localeCompare(a.time || '');
+      return String(b.time || '').localeCompare(String(a.time || ''));
     });
   },
   getByPatientId: async (patientId) => {
     try {
       const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('patientId', '==', patientId)]);
       return docs.sort((a, b) => {
-        const dateCompare = (b.date || '').localeCompare(a.date || '');
+        const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
         if (dateCompare !== 0) return dateCompare;
-        return (b.time || '').localeCompare(a.time || '');
+        return String(b.time || '').localeCompare(String(a.time || ''));
       });
     } catch {
       return [];
     }
   },
   getByDate: async (clinicId, date) => {
-    const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('clinicId', '==', clinicId), queryWhere('date', '==', date)]);
-    return docs.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [clinicIdWhere(clinicId), queryWhere('date', '==', date)]);
+    return docs.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
   },
   create: (id, data) => setDocument(COLLECTIONS.APPOINTMENTS, id, data),
   update: (id, data) => updateDocument(COLLECTIONS.APPOINTMENTS, id, data),
   delete: (id) => deleteDocument(COLLECTIONS.APPOINTMENTS, id),
   onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
     callback(docs.sort((a, b) => {
-      const dateCompare = (b.date || '').localeCompare(a.date || '');
+      const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
       if (dateCompare !== 0) return dateCompare;
-      return (b.time || '').localeCompare(a.time || '');
+      return String(b.time || '').localeCompare(String(a.time || ''));
     }));
   }),
   onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
-    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => {
-      const dateCompare = (b.date || '').localeCompare(a.date || '');
+    callback(docs.filter(d => matchesClinicId(d, clinicId)).sort((a, b) => {
+      const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
       if (dateCompare !== 0) return dateCompare;
-      return (b.time || '').localeCompare(a.time || '');
+      return String(b.time || '').localeCompare(String(a.time || ''));
     }));
-  }, [queryWhere('clinicId', '==', clinicId)]),
+  }, [clinicIdWhere(clinicId)]),
   onSnapshotByClinicAndDate: (clinicId, date, callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
-    callback(docs.filter(d => d.clinicId === clinicId && d.date === date).sort((a, b) => (a.time || '').localeCompare(b.time || '')));
-  }, [queryWhere('clinicId', '==', clinicId), queryWhere('date', '==', date)])
+    callback(docs.filter(d => matchesClinicId(d, clinicId) && d.date === date).sort((a, b) => String(a.time || '').localeCompare(String(b.time || ''))));
+  }, [clinicIdWhere(clinicId), queryWhere('date', '==', date)])
 };
 
 // Patients
@@ -581,11 +596,11 @@ export const patientsApi = {
   },
   getById: (id) => getDocument(COLLECTIONS.PATIENTS, id),
   getByClinicId: async (clinicId) => {
-    const docs = await getDocuments(COLLECTIONS.PATIENTS, [queryWhere('clinicId', '==', clinicId)]);
+    const docs = await getDocuments(COLLECTIONS.PATIENTS, [clinicIdWhere(clinicId)]);
     return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   },
   getByPhone: async (clinicId, phone) => {
-    const docs = await getDocuments(COLLECTIONS.PATIENTS, [queryWhere('clinicId', '==', clinicId), queryWhere('phone', '==', phone), queryLimit(1)]);
+    const docs = await getDocuments(COLLECTIONS.PATIENTS, [clinicIdWhere(clinicId), queryWhere('phone', '==', phone), queryLimit(1)]);
     return docs;
   },
   create: (id, data) => setDocument(COLLECTIONS.PATIENTS, id, data),
@@ -595,8 +610,8 @@ export const patientsApi = {
     callback(docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
   }),
   onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENTS, (docs) => {
-    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
-  }, [queryWhere('clinicId', '==', clinicId)])
+    callback(docs.filter(d => matchesClinicId(d, clinicId)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [clinicIdWhere(clinicId)])
 };
 
 // Marketing Leads
@@ -609,15 +624,15 @@ export const marketingLeadsApi = {
   },
   getById: (id) => getDocument(COLLECTIONS.MARKETING_LEADS, id),
   getByClinicId: async (clinicId) => {
-    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [queryWhere('clinicId', '==', clinicId)]);
+    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [clinicIdWhere(clinicId)]);
     return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   },
   getByPhone: async (clinicId, phone) => {
-    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [queryWhere('clinicId', '==', clinicId), queryWhere('phone', '==', phone), queryLimit(1)]);
+    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [clinicIdWhere(clinicId), queryWhere('phone', '==', phone), queryLimit(1)]);
     return docs;
   },
   getByEmail: async (clinicId, email) => {
-    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [queryWhere('clinicId', '==', clinicId), queryWhere('email', '==', email), queryLimit(1)]);
+    const docs = await getDocuments(COLLECTIONS.MARKETING_LEADS, [clinicIdWhere(clinicId), queryWhere('email', '==', email), queryLimit(1)]);
     return docs;
   },
   create: (id, data) => setDocument(COLLECTIONS.MARKETING_LEADS, id, data),
@@ -627,8 +642,8 @@ export const marketingLeadsApi = {
     callback(docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
   }),
   onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.MARKETING_LEADS, (docs) => {
-    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
-  }, [queryWhere('clinicId', '==', clinicId)])
+    callback(docs.filter(d => matchesClinicId(d, clinicId)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [clinicIdWhere(clinicId)])
 };
 
 // Medical Records
@@ -703,7 +718,9 @@ export const prescriptionsApi = {
 // Patient Portal Config
 export const patientPortalConfigApi = {
   getByClinicId: async (clinicId) => {
-    const results = await getDocuments(COLLECTIONS.PATIENT_PORTAL_CONFIG, [queryWhere('clinicId', '==', clinicId), queryLimit(1)]);
+    const byId = await getDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, `config-${clinicId}`).catch(() => null);
+    if (byId) return byId;
+    const results = await getDocuments(COLLECTIONS.PATIENT_PORTAL_CONFIG, [clinicIdWhere(clinicId), queryLimit(1)]);
     return results[0] || null;
   },
   getBySlug: async (slug) => {
@@ -716,8 +733,13 @@ export const patientPortalConfigApi = {
   update: (id, data) => updateDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, id, data),
   delete: (id) => deleteDocument(COLLECTIONS.PATIENT_PORTAL_CONFIG, id),
   onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENT_PORTAL_CONFIG, (docs) => {
-    callback(docs.find(d => d.clinicId === clinicId) || null);
-  }, [queryWhere('clinicId', '==', clinicId)])
+    callback(docs.find(d => matchesClinicId(d, clinicId)) || null);
+  }, [clinicIdWhere(clinicId)])
+};
+
+// Clinic Notifications (notifies Doctor Portal in real time when a patient books online)
+export const clinicNotificationsApi = {
+  create: (id, data) => setDocument(COLLECTIONS.CLINIC_NOTIFICATIONS, id, data),
 };
 
 // Patient Reviews
@@ -730,7 +752,7 @@ export const patientReviewsApi = {
   },
   getById: (id) => getDocument(COLLECTIONS.PATIENT_REVIEWS, id),
   getByClinicId: async (clinicId) => {
-    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [queryWhere('clinicId', '==', clinicId)]);
+    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [clinicIdWhere(clinicId)]);
     return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   },
   getByPatientId: async (patientId) => {
@@ -738,18 +760,18 @@ export const patientReviewsApi = {
     return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   },
   getVerifiedByClinicId: async (clinicId) => {
-    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [queryWhere('clinicId', '==', clinicId), queryWhere('verified', '==', true)]);
+    const docs = await getDocuments(COLLECTIONS.PATIENT_REVIEWS, [clinicIdWhere(clinicId), queryWhere('verified', '==', true)]);
     return docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   },
   create: (id, data) => setDocument(COLLECTIONS.PATIENT_REVIEWS, id, data),
   update: (id, data) => updateDocument(COLLECTIONS.PATIENT_REVIEWS, id, data),
   delete: (id) => deleteDocument(COLLECTIONS.PATIENT_REVIEWS, id),
   onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENT_REVIEWS, (docs) => {
-    callback(docs.filter(d => d.clinicId === clinicId).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
-  }, [queryWhere('clinicId', '==', clinicId)]),
+    callback(docs.filter(d => matchesClinicId(d, clinicId)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [clinicIdWhere(clinicId)]),
   onSnapshotVerifiedByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.PATIENT_REVIEWS, (docs) => {
-    callback(docs.filter(d => d.clinicId === clinicId && d.verified === true).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
-  }, [queryWhere('clinicId', '==', clinicId), queryWhere('verified', '==', true)])
+    callback(docs.filter(d => matchesClinicId(d, clinicId) && d.verified === true).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
+  }, [clinicIdWhere(clinicId), queryWhere('verified', '==', true)])
 };
 
 /**
@@ -788,6 +810,7 @@ export default {
   medicalRecordsApi,
   prescriptionsApi,
   patientPortalConfigApi,
+  clinicNotificationsApi,
   patientReviewsApi,
   seedCollectionsIfEmpty
 };

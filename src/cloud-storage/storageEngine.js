@@ -24,6 +24,7 @@ import {
   medicalRecordsApi,
   prescriptionsApi,
   patientPortalConfigApi,
+  clinicNotificationsApi,
   patientReviewsApi,
   getPublicClinicSummary,
   resolvePublicClinicDoc,
@@ -505,58 +506,73 @@ class PatientPortalStorageEngine {
     if (!this.currentClinic) throw new Error('لم يتم تهيئة بوابة العيادة بعد');
 
     const { name, phone, email, gender, dateOfBirth, area, notes, age } = patientData;
+    const toLatinDigits = (val) =>
+      String(val || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 
-        // Validate required fields
-    const nameParts = (name || '').trim().split(/\s+/).filter(Boolean);
-    if (nameParts.length < 3 || !phone?.trim()) {
-      throw new Error('يرجى إدخال الاسم الثلاثي ورقم الهاتف بشكل صحيح');
+    // Validate required fields (allow 2+ word full names so patients are never blocked unnecessarily)
+    const cleanName = String(name || '').trim();
+    const nameParts = cleanName.split(/\s+/).filter(Boolean);
+    if (nameParts.length < 2 || !String(phone || '').trim()) {
+      throw new Error('يرجى إدخال الاسم بالكامل ورقم الهاتف بشكل صحيح');
     }
-    const normalizedEmail = (email || '').trim().toLowerCase();
+    const normalizedEmail = String(email || '').trim().toLowerCase();
     if (normalizedEmail) {
       const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
       if (!emailOk) throw new Error('صيغة البريد الإلكتروني غير صحيحة — تأكد من إدخالها بشكل صحيح');
     }
 
-    // Normalize phone (Egyptian mobile: 01xxxxxxxxx)
-    const normalizedPhone = (phone || '').replace(/[^0-9]/g, '');
-    const isEgyptianMobile = /^01[0-2,5][0-9]{8}$/.test(normalizedPhone);
+    // Normalize phone (Egyptian mobile: 01xxxxxxxxx, converting Arabic digits first)
+    const normalizedPhone = toLatinDigits(phone).replace(/[^0-9]/g, '');
+    const isEgyptianMobile = /^01[0125][0-9]{8}$/.test(normalizedPhone);
     if (!isEgyptianMobile) {
-      throw new Error('رقم الهاتف غير صحيح. يجب أن يكون رقم موبايل مصري يبدأ بـ 01xxxxxxxxx');
+      throw new Error('رقم الهاتف غير صحيح. يجب أن يكون رقم موبايل مصري يبدأ بـ 010 / 011 / 012 / 015');
     }
 
-    // Check if patient already exists in clinic
-    const existingPatients = await patientsApi.getByPhone(this.currentClinic.id, normalizedPhone);
-    let patient = existingPatients[0];
+    const clinicIdStr = String(this.currentClinic.id);
 
-    // Check marketing leads
-    const existingLeads = await marketingLeadsApi.getByPhone(this.currentClinic.id, normalizedPhone);
-    let lead = existingLeads[0];
+    // Check if patient already exists in clinic (best-effort; never block registration on lookup error)
+    let patient = null;
+    try {
+      const existingPatients = await patientsApi.getByPhone(clinicIdStr, normalizedPhone);
+      patient = existingPatients[0] || null;
+    } catch (lookupErr) {
+      console.warn('Patient lookup skipped:', lookupErr?.message || lookupErr);
+    }
 
     const patientDataToSave = {
-      clinicId: this.currentClinic.id,
-      name: name.trim(),
+      clinicId: clinicIdStr,
+      name: cleanName,
       phone: normalizedPhone,
-      email: (email || '').trim().toLowerCase(),
+      email: normalizedEmail,
       gender: gender || '',
       dateOfBirth: dateOfBirth || '',
-      age: age || '',
+      age: toLatinDigits(age).replace(/[^0-9]/g, '') || '',
       area: area?.trim() || '',
       notes: notes?.trim() || '',
       source: 'patient-portal',
-      lastVisit: null,
-      visitCount: 0
+      lastVisit: patient?.lastVisit ?? null,
+      visitCount: Number(patient?.visitCount || 0)
     };
 
     if (patient) {
-      // Update existing patient
-      await patientsApi.update(patient.id, {
-        ...patientDataToSave,
-        updatedAt: Date.now()
-      });
-      patient = { ...patient, ...patientDataToSave };
+      try {
+        await patientsApi.update(patient.id, {
+          ...patientDataToSave,
+          updatedAt: Date.now()
+        });
+        patient = { ...patient, ...patientDataToSave };
+      } catch (updErr) {
+        console.warn('Patient update failed, creating fresh record:', updErr?.message || updErr);
+        const patientId = `patient-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+        await patientsApi.create(patientId, {
+          ...patientDataToSave,
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
+        patient = { id: patientId, ...patientDataToSave };
+      }
     } else {
-      // Create new patient
-      const patientId = `patient-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const patientId = `patient-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
       await patientsApi.create(patientId, {
         ...patientDataToSave,
         createdAt: Date.now(),
@@ -565,52 +581,59 @@ class PatientPortalStorageEngine {
       patient = { id: patientId, ...patientDataToSave };
     }
 
-    // Always create/update marketing lead for campaign exports
-    const leadDataToSave = {
-      clinicId: this.currentClinic.id,
-      clinicName: this.currentClinic.name,
-      name: name.trim(),
-      phone: normalizedPhone,
-      email: (email || '').trim().toLowerCase(),
-      gender: gender || '',
-      age: age || '',
-      dateOfBirth: dateOfBirth || '',
-      area: area?.trim() || '',
-      source: 'patient-portal',
-      status: 'new',
-      tags: [],
-      notes: notes?.trim() || '',
-      patientId: patient.id
-    };
+    // Best-effort marketing lead upsert (never block booking if lead capture encounters an error)
+    let lead = null;
+    try {
+      const existingLeads = await marketingLeadsApi.getByPhone(clinicIdStr, normalizedPhone).catch(() => []);
+      lead = existingLeads[0] || null;
 
-    if (lead) {
-      await marketingLeadsApi.update(lead.id, {
-        ...leadDataToSave,
-        updatedAt: Date.now(),
-        lastInteraction: Date.now()
-      });
-      lead = { ...lead, ...leadDataToSave };
-    } else {
-      const leadId = `lead-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      await marketingLeadsApi.create(leadId, {
-        ...leadDataToSave,
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      });
-      lead = { id: leadId, ...leadDataToSave };
+      const leadDataToSave = {
+        clinicId: clinicIdStr,
+        clinicName: this.currentClinic.name || '',
+        name: cleanName,
+        phone: normalizedPhone,
+        email: normalizedEmail,
+        gender: gender || '',
+        age: patientDataToSave.age,
+        dateOfBirth: dateOfBirth || '',
+        area: area?.trim() || '',
+        source: 'patient-portal',
+        status: lead?.status || 'new',
+        tags: Array.isArray(lead?.tags) ? lead.tags : [],
+        notes: notes?.trim() || '',
+        patientId: patient.id
+      };
+
+      if (lead) {
+        await marketingLeadsApi.update(lead.id, {
+          ...leadDataToSave,
+          updatedAt: Date.now(),
+          lastInteraction: Date.now()
+        });
+        lead = { ...lead, ...leadDataToSave };
+      } else {
+        const leadId = `lead-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+        await marketingLeadsApi.create(leadId, {
+          ...leadDataToSave,
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
+        lead = { id: leadId, ...leadDataToSave };
+      }
+    } catch (leadErr) {
+      console.warn('Marketing lead capture skipped (non-blocking):', leadErr?.message || leadErr);
     }
 
     this.currentPatient = patient;
-    this.currentPatient = patient;
 
-    // Store in localStorage for session persistence
-    localStorage.setItem(`patient_${this.currentClinic.slug}`, JSON.stringify({
-      patient,
-      lead,
-      timestamp: Date.now()
-    }));
+    try {
+      localStorage.setItem(`patient_${this.currentClinic.slug}`, JSON.stringify({
+        patient,
+        lead,
+        timestamp: Date.now()
+      }));
+    } catch {}
 
-    // Fire cross-tab sync event
     this.fireCrossTabEvent('patient:login', { patient, lead });
 
     await this.refreshClinicStats();
@@ -710,8 +733,12 @@ class PatientPortalStorageEngine {
     const closed = dayConfig.closed === true || dayConfig.enabled === false;
     if (closed) return [];
 
-    // Get existing appointments for this date
-    const existingAppointments = await appointmentsApi.getByDate(this.currentClinic.id, date);
+    // Get existing appointments for this date (gracefully continue if query fails)
+    const clinicIdStr = String(this.currentClinic.id);
+    const existingAppointments = await appointmentsApi.getByDate(clinicIdStr, date).catch((err) => {
+      console.warn('getAvailableSlots appointment lookup fallback:', err?.message || err);
+      return [];
+    });
     const bookedTimes = new Set(
       (existingAppointments || [])
         .filter(a => a && a.status !== 'cancelled')
@@ -755,18 +782,19 @@ class PatientPortalStorageEngine {
     if (!this.currentClinic) throw new Error('العيادة غير مهيأة بعد');
     if (!this.currentPatient) throw new Error('يجب تسجيل دخول المريض أولاً');
 
-    const { date, time, serviceId, doctorId, notes, reason, age, source } = appointmentData || {};
+    const clinicIdStr = String(this.currentClinic.id);
+    const { date, time, serviceId, doctorId, notes, reason, age, source, attachments } = appointmentData || {};
     if (!date || !time) throw new Error('يرجى تحديد التاريخ والوقت');
 
     // Verify slot is still available (prevent double booking)
-    const existingAppointments = await appointmentsApi.getByDate(this.currentClinic.id, date);
+    const existingAppointments = await appointmentsApi.getByDate(clinicIdStr, date).catch(() => []);
     const isBooked = (existingAppointments || []).some(a => String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled');
     if (isBooked) {
       throw new Error('هذا الموعد تم حجزه للتو. اختر موعداً آخر من فضلك');
     }
 
     // Check patient doesn't have another appointment at same time
-    const patientAppointments = await appointmentsApi.getByPatientId(this.currentPatient.id);
+    const patientAppointments = await appointmentsApi.getByPatientId(this.currentPatient.id).catch(() => []);
     const patientConflict = (patientAppointments || []).some(a =>
       a.date === date && String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled'
     );
@@ -774,13 +802,12 @@ class PatientPortalStorageEngine {
       throw new Error('لديك موعد آخر مسجل في نفس هذا الوقت');
     }
 
-    // Ensure the patient record exists in the clinic's patients collection —
-    // portal bookings must always surface in "إجمالي المرضى" / "مرضى جدد".
+    // Ensure the patient record exists in the clinic's patients collection
     try {
       const existingPatientDoc = await patientsApi.getById(this.currentPatient.id).catch(() => null);
       if (!existingPatientDoc) {
         await patientsApi.create(this.currentPatient.id, {
-          clinicId: this.currentClinic.id,
+          clinicId: clinicIdStr,
           name: this.currentPatient.name || '',
           phone: this.currentPatient.phone || '',
           email: this.currentPatient.email || '',
@@ -794,11 +821,19 @@ class PatientPortalStorageEngine {
       console.warn('ensure patient record failed (non-blocking):', ensureErr);
     }
 
-    // Create appointment
-    const appointmentId = `apt-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    // Keep attachments compact (only valid <= 160 KB data URLs, max 3)
+    const safeAttachments = Array.isArray(attachments)
+      ? attachments
+          .filter((att) => att && typeof att.dataUrl === 'string' && att.dataUrl.length <= 180 * 1024)
+          .slice(0, 3)
+          .map((att) => ({ name: String(att.name || 'مرفق'), type: String(att.type || 'image/jpeg'), size: Number(att.size || 0), dataUrl: att.dataUrl }))
+      : [];
+
+    // Create appointment with normalized string clinicId
+    const appointmentId = `apt-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
     const appointment = {
       id: appointmentId,
-      clinicId: this.currentClinic.id,
+      clinicId: clinicIdStr,
       clinicName: this.currentClinic.name || '',
       patientId: this.currentPatient.id,
       patientName: this.currentPatient.name,
@@ -807,15 +842,17 @@ class PatientPortalStorageEngine {
       patientAge: age || this.currentPatient.age || '',
       serviceId: serviceId || '',
       serviceName: '',
+      type: 'consultation',
       price: '',
       doctorId: doctorId || '',
       doctorName: '',
       date,
       time,
-      status: 'pending', // pending, confirmed, completed, cancelled, no_show
+      status: 'pending', // pending, scheduled, confirmed, completed, cancelled, no_show
       notes: notes || '',
       reason: reason || notes || '',
       source: source || 'online_portal',
+      ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       createdAt: Date.now(),
       updatedAt: Date.now()
     };
@@ -836,15 +873,42 @@ class PatientPortalStorageEngine {
 
     await appointmentsApi.create(appointmentId, appointment);
 
-    // Update marketing lead status
-    const leads = await marketingLeadsApi.getByPhone(this.currentClinic.id, this.currentPatient.phone);
-    if (leads && leads[0]) {
-      await marketingLeadsApi.update(leads[0].id, {
-        status: 'booked',
-        lastInteraction: Date.now(),
-        lastBookingDate: date,
-        tags: [...new Set([...(leads[0].tags || []), 'booked'])]
+    // Push instant real-time notification into Doctor Portal's bell / secretary feed
+    try {
+      const notifId = `cli_notif_apt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await clinicNotificationsApi.create(notifId, {
+        id: notifId,
+        clinicId: clinicIdStr,
+        type: 'appointment',
+        source: 'patient',
+        title: `حجز أونلاين جديد — ${appointment.patientName || 'مريض'}`,
+        message: `${appointment.date} الساعة ${appointment.time}${appointment.serviceName ? ` • ${appointment.serviceName}` : ''}${appointment.patientPhone ? ` • ${appointment.patientPhone}` : ''}`,
+        appointmentId,
+        patientName: appointment.patientName || '',
+        patientPhone: appointment.patientPhone || '',
+        date: appointment.date,
+        time: appointment.time,
+        unread: true,
+        createdAt: new Date().toISOString(),
+        createdAtMs: Date.now(),
       });
+    } catch (notifErr) {
+      console.warn('clinicNotification creation skipped (non-blocking):', notifErr?.message || notifErr);
+    }
+
+    // Update marketing lead status (non-blocking so booking always succeeds)
+    try {
+      const leads = await marketingLeadsApi.getByPhone(clinicIdStr, this.currentPatient.phone);
+      if (leads && leads[0]) {
+        await marketingLeadsApi.update(leads[0].id, {
+          status: 'booked',
+          lastInteraction: Date.now(),
+          lastBookingDate: date,
+          tags: [...new Set([...(leads[0].tags || []), 'booked'])]
+        });
+      }
+    } catch (leadErr) {
+      console.warn('Lead status update skipped (non-blocking):', leadErr?.message || leadErr);
     }
 
     await this.refreshClinicStats();
@@ -1265,6 +1329,7 @@ export {
   medicalRecordsApi,
   prescriptionsApi,
   patientPortalConfigApi,
+  clinicNotificationsApi,
   patientReviewsApi,
   getPublicClinicSummary
 };

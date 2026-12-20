@@ -213,7 +213,7 @@ export default function PatientPortal({ clinicInfo }) {
   const doctorName = config?.doctorName || config?.hero?.doctorName || clinicInfo?.doctorName || '';
   const specialty = config?.specialty || config?.hero?.specialty || clinicInfo?.specialty || 'رعاية طبية متخصصة';
   const coverImage = config?.heroBackgroundImage || config?.hero?.backgroundImage || clinicInfo?.bannerUrl || '';
-  const doctorImage = config?.doctorImage || config?.hero?.doctorImage || '';
+  const doctorImage = config?.doctorImage || config?.hero?.doctorImage || clinicInfo?.doctorPhotoUrl || '';
     const logo = config?.logoUrl || config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '';
   useEffect(() => {
     const fontName = config?.appearanceFontFamily || config?.appearance?.fontFamily;
@@ -362,7 +362,7 @@ export default function PatientPortal({ clinicInfo }) {
                 color: 'var(--portal-contrast)',
               }}
             >
-              {logo ? <img src={logo} alt={clinicName} className={`w-full h-full ${logoFitClass}`} /> : <Stethoscope className="w-5 h-5" />}
+              {logo ? <img src={logo} alt={clinicName} loading="lazy" className={`w-full h-full ${logoFitClass}`} /> : <Stethoscope className="w-5 h-5" />}
             </div>
             <div className="min-w-0">
               <p className="font-extrabold text-base md:text-lg truncate" style={{ color: 'var(--portal-text)' }}>{clinicName}</p>
@@ -474,7 +474,7 @@ export default function PatientPortal({ clinicInfo }) {
         <div className="absolute inset-0 pointer-events-none">
           {coverImage ? (
             <>
-              <img src={coverImage} alt="غلاف العيادة" className="w-full h-full object-cover" style={coverPosStyle} />
+              <img src={coverImage} alt="غلاف العيادة" loading="lazy" className="w-full h-full object-cover" style={coverPosStyle} />
               <div
                 className="absolute inset-0"
                 style={{

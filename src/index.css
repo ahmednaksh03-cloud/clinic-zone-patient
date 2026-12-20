@@ -537,3 +537,32 @@ html[data-theme] .btn-secondary {
   color: var(--portal-primary) !important;
   border-color: var(--portal-border) !important;
 }
+
+/* ==========================================================================
+   Mobile performance / stability (375px–430px, iOS PWA standalone)
+   ========================================================================== */
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  [class*="backdrop-blur"],
+  [style*="backdrop-filter"],
+  .glass-card {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  [class*="animate-float"],
+  [class*="animate-shimmer"],
+  [class*="animate-pulse-gold"] {
+    animation: none !important;
+  }
+
+  img {
+    max-width: 100%;
+  }
+}
