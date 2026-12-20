@@ -20,6 +20,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { sanitizeFirestorePayload } from '../utils/firestoreSanitize';
 
 // Firebase configuration from environment variables
 const firebaseConfig = {
@@ -228,10 +229,11 @@ export const validateAssistantLogin = async (slug, pin, identifier) => {
 export const setDocument = async (collectionName, docId, data) => {
   const firestore = getFirestoreInstance();
   const docRef = doc(firestore, collectionName, String(docId));
+  const clean = sanitizeFirestorePayload(data);
   await setDoc(docRef, {
-    ...data,
+    ...clean,
     updatedAt: serverTimestamp(),
-    createdAt: data.createdAt || serverTimestamp()
+    createdAt: clean.createdAt || serverTimestamp()
   });
   return String(docId);
 };
@@ -240,8 +242,9 @@ export const setDocument = async (collectionName, docId, data) => {
 export const mergeDocument = async (collectionName, docId, data) => {
   const firestore = getFirestoreInstance();
   const docRef = doc(firestore, collectionName, String(docId));
+  const clean = sanitizeFirestorePayload(data);
   await setDoc(docRef, {
-    ...data,
+    ...clean,
     updatedAt: serverTimestamp()
   }, { merge: true });
   return String(docId);
@@ -271,8 +274,9 @@ export const getDocuments = async (collectionName, constraints = []) => {
 export const updateDocument = async (collectionName, docId, data) => {
   const firestore = getFirestoreInstance();
   const docRef = doc(firestore, collectionName, String(docId));
+  const clean = sanitizeFirestorePayload(data);
   await updateDoc(docRef, {
-    ...data,
+    ...clean,
     updatedAt: serverTimestamp()
   });
   return String(docId);
@@ -329,12 +333,13 @@ export const batchWrite = async (operations) => {
 
   operations.forEach(({ type, collectionName, docId, data }) => {
     const docRef = doc(firestore, collectionName, String(docId));
+    const clean = sanitizeFirestorePayload(data || {});
     switch (type) {
       case 'set':
-        batch.set(docRef, { ...data, updatedAt: serverTimestamp(), createdAt: data.createdAt || serverTimestamp() });
+        batch.set(docRef, { ...clean, updatedAt: serverTimestamp(), createdAt: clean.createdAt || serverTimestamp() });
         break;
       case 'update':
-        batch.update(docRef, { ...data, updatedAt: serverTimestamp() });
+        batch.update(docRef, { ...clean, updatedAt: serverTimestamp() });
         break;
       case 'delete':
         batch.delete(docRef);

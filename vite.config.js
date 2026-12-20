@@ -2,6 +2,29 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+const BUILD_VERSION = new Date().toISOString().replace(/[:.]/g, '-')
+
+// Emitted on every build so running clients can detect a new deployment and
+// reload before they request chunk filenames that no longer exist.
+const versionManifestPlugin = (version) => ({
+  name: 'cz-version-manifest',
+  generateBundle() {
+    this.emitFile({
+      type: 'asset',
+      fileName: 'version.json',
+      source: JSON.stringify(
+        {
+          app: 'clinic-zone-patient',
+          version,
+          builtAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+    })
+  },
+})
+
 const manualChunks = (id) => {
   if (!id.includes('node_modules')) return undefined
   if (id.includes('firebase')) return 'vendor-firebase'
@@ -18,7 +41,10 @@ const manualChunks = (id) => {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  define: {
+    __APP_BUILD_VERSION__: JSON.stringify(BUILD_VERSION),
+  },
+  plugins: [react(), tailwindcss(), versionManifestPlugin(BUILD_VERSION)],
   server: {
     port: 5175,
     host: true,

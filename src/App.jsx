@@ -1,4 +1,5 @@
-﻿import { Component, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+﻿import { Component, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazyWithRetry, isChunkLoadError, recoverFromChunkLoadFailure } from './utils/chunkRecovery';
 import { BrowserRouter as Router, Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import ClinicNotFound from './components/ClinicNotFound';
@@ -7,10 +8,11 @@ import { storageEngine } from './cloud-storage/storageEngine';
 import { applyPortalTheme } from './utils/portalTheme';
 import './index.css';
 
-// Route-level code splitting for instant Patient Portal first paint on mobile networks
-const PatientPortal = lazy(() => import('./pages/PatientPortal'));
-const BookingPage = lazy(() => import('./pages/BookingPage'));
-const PatientDashboard = lazy(() => import('./pages/PatientDashboard'));
+// Route-level code splitting for instant Patient Portal first paint on mobile networks.
+// lazyWithRetry recovers automatically when a deployment replaces a hashed chunk.
+const PatientPortal = lazyWithRetry(() => import('./pages/PatientPortal'));
+const BookingPage = lazyWithRetry(() => import('./pages/BookingPage'));
+const PatientDashboard = lazyWithRetry(() => import('./pages/PatientDashboard'));
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -24,6 +26,11 @@ class ErrorBoundary extends Component {
 
   componentDidCatch(error, info) {
     console.error('[PatientPortal ErrorBoundary]', error, info);
+
+    // Stale hashed chunk after a deploy: clear caches/SW and reload once.
+    if (isChunkLoadError(error)) {
+      void recoverFromChunkLoadFailure();
+    }
   }
 
   render() {
