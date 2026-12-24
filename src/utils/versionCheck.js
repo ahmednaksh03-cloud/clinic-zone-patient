@@ -16,7 +16,15 @@ async function clearStaleCachesAndServiceWorkers() {
   try {
     if ('serviceWorker' in navigator) {
       const registrations = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(registrations.map((reg) => reg.unregister().catch(() => false)));
+      await Promise.all(
+        registrations.map((reg) => {
+          const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+          if (scriptUrl.endsWith('/sw.js')) {
+            return reg.update().catch(() => false);
+          }
+          return reg.unregister().catch(() => false);
+        })
+      );
     }
   } catch {
     // Ignore SW cleanup errors on restricted contexts

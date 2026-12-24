@@ -1,6 +1,6 @@
 ﻿import { Component, Suspense, useCallback, useEffect, useState } from 'react';
 import { lazyWithRetry, isChunkLoadError, recoverFromChunkLoadFailure } from './utils/chunkRecovery';
-import { BrowserRouter as Router, Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import ClinicNotFound from './components/ClinicNotFound';
 import LoadingScreen from './components/LoadingScreen';
@@ -215,6 +215,12 @@ function ClinicRoutes() {
 }
 
 function NoClinicSelected() {
+  const [searchParams] = useSearchParams();
+  const queryClinic = String(searchParams.get('clinic') || searchParams.get('id') || '').trim();
+  if (queryClinic) {
+    return <Navigate to={`/clinic/${encodeURIComponent(queryClinic)}`} replace />;
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950 p-4" dir="rtl">
       <div className="max-w-md w-full text-center px-6 py-10 rounded-3xl bg-white dark:bg-gray-900 border border-amber-300/25 shadow-xl space-y-4">

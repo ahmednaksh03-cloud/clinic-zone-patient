@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getFirestore,
   initializeFirestore,
@@ -46,7 +46,7 @@ export const initializeFirebase = () => {
   if (isInitialized) return { app, db, auth };
 
   try {
-    app = initializeApp(firebaseConfig);
+    app = getApps().length ? getApp() : initializeApp(firebaseConfig);
     try {
       db = initializeFirestore(app, {
         localCache: persistentLocalCache({
@@ -369,17 +369,52 @@ export const queryLimit = (limitCount) => limit(limitCount);
  * Handles both Firestore Timestamp objects and ISO strings
  */
 export const toMillis = (value) => {
-  if (!value) return 0;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === 'number') return value;
-  if (value && typeof value === 'object' && typeof value.toDate === 'function') {
-    return value.toDate().getTime();
+  if (value === null || value === undefined || value === '') return 0;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 0;
+    return value > 0 && value < 1e12 ? value * 1000 : value;
+  }
+  if (typeof value === 'object') {
+    if (typeof value.toMillis === 'function') {
+      const ms = Number(value.toMillis());
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof value.toDate === 'function') {
+      const d = value.toDate();
+      const ms = d instanceof Date ? d.getTime() : NaN;
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    const seconds = value.seconds ?? value._seconds;
+    if (typeof seconds === 'number' && Number.isFinite(seconds)) {
+      const nanos = value.nanoseconds ?? value._nanoseconds ?? 0;
+      return Math.round(seconds * 1000 + (Number.isFinite(nanos) ? nanos / 1e6 : 0));
+    }
+    return 0;
   }
   if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    return isNaN(parsed) ? 0 : parsed;
+    const trimmed = value.trim();
+    if (!trimmed) return 0;
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isFinite(num)) return num < 1e12 ? num * 1000 : num;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
   }
   return 0;
+};
+
+const safeSortText = (value) => {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  const ms = toMillis(value);
+  if (ms > 0) return new Date(ms).toISOString();
+  return '';
 };
 
 /**
@@ -430,21 +465,38 @@ export const resolvePublicClinicDoc = async (identifier) => {
     }
   }
 
-  // 2. Slug lookup (most common public portal URL shape: /clinic/:slug)
-  const slugCandidates = [raw, bare, `clinic-${raw}`, `clinic-${bare}`]
+  // 2. Slug, custom Clinic ID, and legacy alias lookup (keeps old & new links working)
+  const slugCandidates = [raw, bare, raw.toLowerCase(), bare.toLowerCase(), `clinic-${raw}`, `clinic-${bare}`]
     .filter(Boolean)
     .filter((value, index, arr) => arr.indexOf(value) === index);
-  for (const slugValue of slugCandidates) {
-    try {
-      const results = await getDocuments(COLLECTIONS.CLINICS, [
-        queryWhere('slug', '==', slugValue),
-        queryLimit(1)
-      ]);
-      if (results.length > 0) {
-        return buildResult(results[0].id, results[0]);
+  for (const field of ['slug', 'clinicCode', 'customClinicId']) {
+    for (const slugValue of slugCandidates) {
+      try {
+        const results = await getDocuments(COLLECTIONS.CLINICS, [
+          queryWhere(field, '==', slugValue),
+          queryLimit(1)
+        ]);
+        if (results.length > 0) {
+          return buildResult(results[0].id, results[0]);
+        }
+      } catch (e) {
+        console.warn(`[clinicsApi] ${field} lookup failed for`, slugValue, e?.code || e);
       }
-    } catch (e) {
-      console.warn('[clinicsApi] Slug lookup failed for', slugValue, e?.code || e);
+    }
+  }
+  for (const arrayField of ['previousSlugs', 'previousIds']) {
+    for (const aliasValue of slugCandidates) {
+      try {
+        const results = await getDocuments(COLLECTIONS.CLINICS, [
+          queryWhere(arrayField, 'array-contains', aliasValue),
+          queryLimit(1)
+        ]);
+        if (results.length > 0) {
+          return buildResult(results[0].id, results[0]);
+        }
+      } catch (e) {
+        console.warn(`[clinicsApi] ${arrayField} lookup failed for`, aliasValue, e?.code || e);
+      }
     }
   }
 
@@ -467,6 +519,28 @@ export const resolvePublicClinicDoc = async (identifier) => {
         console.warn('[clinicsApi] id-field lookup failed for', idValue, e?.code || e);
       }
     }
+  }
+
+  // 4. Case-insensitive fallback (handles DR-AHMED vs dr-ahmed seamlessly)
+  try {
+    const lowerSet = new Set(slugCandidates.map((s) => String(s).toLowerCase()));
+    const allClinics = await getDocuments(COLLECTIONS.CLINICS);
+    const matched = allClinics.find((c) => {
+      const vals = [
+        c.id,
+        c.slug,
+        c.clinicCode,
+        c.customClinicId,
+        ...(Array.isArray(c.previousSlugs) ? c.previousSlugs : []),
+        ...(Array.isArray(c.previousIds) ? c.previousIds : []),
+      ]
+        .filter((v) => v !== null && v !== undefined && v !== '')
+        .map((v) => String(v).toLowerCase());
+      return vals.some((v) => lowerSet.has(v));
+    });
+    if (matched) return buildResult(matched.id, matched);
+  } catch (e) {
+    console.warn('[clinicsApi] Case-insensitive clinic lookup failed:', e?.code || e);
   }
 
   return null;
@@ -538,9 +612,9 @@ export const appointmentsApi = {
     try {
       const docs = await getDocuments(COLLECTIONS.APPOINTMENTS);
       return docs.sort((a, b) => {
-        const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
+        const dateCompare = safeSortText(b.date).localeCompare(safeSortText(a.date));
         if (dateCompare !== 0) return dateCompare;
-        return String(b.time || '').localeCompare(String(a.time || ''));
+        return safeSortText(b.time).localeCompare(safeSortText(a.time));
       });
     } catch { return []; }
   },
@@ -548,18 +622,18 @@ export const appointmentsApi = {
   getByClinicId: async (clinicId) => {
     const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [clinicIdWhere(clinicId)]);
     return docs.sort((a, b) => {
-      const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
+      const dateCompare = safeSortText(b.date).localeCompare(safeSortText(a.date));
       if (dateCompare !== 0) return dateCompare;
-      return String(b.time || '').localeCompare(String(a.time || ''));
+      return safeSortText(b.time).localeCompare(safeSortText(a.time));
     });
   },
   getByPatientId: async (patientId) => {
     try {
       const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [queryWhere('patientId', '==', patientId)]);
       return docs.sort((a, b) => {
-        const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
+        const dateCompare = safeSortText(b.date).localeCompare(safeSortText(a.date));
         if (dateCompare !== 0) return dateCompare;
-        return String(b.time || '').localeCompare(String(a.time || ''));
+        return safeSortText(b.time).localeCompare(safeSortText(a.time));
       });
     } catch {
       return [];
@@ -567,27 +641,27 @@ export const appointmentsApi = {
   },
   getByDate: async (clinicId, date) => {
     const docs = await getDocuments(COLLECTIONS.APPOINTMENTS, [clinicIdWhere(clinicId), queryWhere('date', '==', date)]);
-    return docs.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+    return docs.sort((a, b) => safeSortText(a.time).localeCompare(safeSortText(b.time)));
   },
   create: (id, data) => setDocument(COLLECTIONS.APPOINTMENTS, id, data),
   update: (id, data) => updateDocument(COLLECTIONS.APPOINTMENTS, id, data),
   delete: (id) => deleteDocument(COLLECTIONS.APPOINTMENTS, id),
   onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
     callback(docs.sort((a, b) => {
-      const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
+      const dateCompare = safeSortText(b.date).localeCompare(safeSortText(a.date));
       if (dateCompare !== 0) return dateCompare;
-      return String(b.time || '').localeCompare(String(a.time || ''));
+      return safeSortText(b.time).localeCompare(safeSortText(a.time));
     }));
   }),
   onSnapshotByClinicId: (clinicId, callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
     callback(docs.filter(d => matchesClinicId(d, clinicId)).sort((a, b) => {
-      const dateCompare = String(b.date || '').localeCompare(String(a.date || ''));
+      const dateCompare = safeSortText(b.date).localeCompare(safeSortText(a.date));
       if (dateCompare !== 0) return dateCompare;
-      return String(b.time || '').localeCompare(String(a.time || ''));
+      return safeSortText(b.time).localeCompare(safeSortText(a.time));
     }));
   }, [clinicIdWhere(clinicId)]),
   onSnapshotByClinicAndDate: (clinicId, date, callback) => onCollectionSnapshot(COLLECTIONS.APPOINTMENTS, (docs) => {
-    callback(docs.filter(d => matchesClinicId(d, clinicId) && d.date === date).sort((a, b) => String(a.time || '').localeCompare(String(b.time || ''))));
+    callback(docs.filter(d => matchesClinicId(d, clinicId) && d.date === date).sort((a, b) => safeSortText(a.time).localeCompare(safeSortText(b.time))));
   }, [clinicIdWhere(clinicId), queryWhere('date', '==', date)])
 };
 

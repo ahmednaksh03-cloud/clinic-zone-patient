@@ -434,6 +434,30 @@ export default function PatientDashboard({ clinicInfo }) {
                             {apt.doctorName && <span className="inline-flex items-center gap-1"><Stethoscope className="w-4 h-4" />{apt.doctorName}</span>}
                           </div>
                           {apt.notes && <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">ملاحظة: {apt.notes}</p>}
+                          {Array.isArray(apt.attachments) && apt.attachments.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap gap-2">
+                              {apt.attachments.map((att, idx) => {
+                                const src = att?.dataUrl || att?.url || '';
+                                if (!src) return null;
+                                return (
+                                  <a
+                                    key={idx}
+                                    href={src}
+                                    download={att?.name || `attachment-${idx + 1}.jpg`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 p-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:border-amber-400 transition-colors"
+                                    title={att?.name || 'مرفق طبي'}
+                                  >
+                                    {/^data:image\/|^https?:\/\//i.test(src) && (
+                                      <img src={src} alt={att?.name || 'مرفق'} className="w-10 h-10 rounded object-cover" />
+                                    )}
+                                    <span className="text-[11px] px-1 max-w-[120px] truncate">{att?.name || `مرفق ${idx + 1}`}</span>
+                                  </a>
+                                );
+                              })}
+                            </div>
+                          )}
                           <p className="mt-2 text-xs text-gray-400">رقم مرجعي: <span dir="ltr" className="font-mono">{apt.id}</span></p>
                         </div>
                       </div>

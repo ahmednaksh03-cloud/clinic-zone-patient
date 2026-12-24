@@ -632,33 +632,43 @@ export default function BookingPage({ clinicInfo }) {
                       رفع صورة طبية (حتى 3 صور)
                     </label>
                     {patientData.attachmentFiles.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {patientData.attachmentFiles.map((f, i) => (
-                          <div key={i} className="px-3 py-1 rounded text-xs border border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
-                            {f.name.split('.').pop().length > 3 ? 'وثيقة' : f.type?.startsWith('image/') ? 'صورة' : 'ملف'}
-                            <span className="ml-2 capitalize">{f.name.split('/').pop() || 'Noname'}</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const newAttachments = patientData.attachments.filter((_, idx) => idx !== i);
-                                const newAttachmentFiles = patientData.attachmentFiles.filter((_, idx2) => idx2 !== i);
-                                setPatientData(p => ({
-                                  ...p,
-                                  attachments: newAttachments,
-                                  attachmentFiles: newAttachmentFiles
-                                }));
-                              }}
-                              className="text-red-500 hover:text-red-300 text-xs ml-2"
-                            >
-                              حذف
-                            </button>
-                          </div>
-                        ))}
+                      <div className="grid grid-cols-1 gap-2">
+                        {patientData.attachmentFiles.map((f, i) => {
+                          const previewUrl = patientData.attachments?.[i]?.dataUrl || '';
+                          return (
+                            <div key={i} className="flex items-center gap-2.5 p-2 rounded-xl text-xs border border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                              {previewUrl && (
+                                <img src={previewUrl} alt={f.name || 'مرفق'} className="w-10 h-10 rounded-lg object-cover border border-gray-300 dark:border-gray-700 shrink-0" />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-medium">{f.name || 'صورة طبية'}</p>
+                                <p className="text-[10px] text-gray-500">
+                                  {Math.max(1, Math.round((patientData.attachments?.[i]?.size || 0) / 1024))} KB بعد الضغط
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const newAttachments = patientData.attachments.filter((_, idx) => idx !== i);
+                                  const newAttachmentFiles = patientData.attachmentFiles.filter((_, idx2) => idx2 !== i);
+                                  setPatientData(p => ({
+                                    ...p,
+                                    attachments: newAttachments,
+                                    attachmentFiles: newAttachmentFiles
+                                  }));
+                                }}
+                                className="text-red-500 hover:text-red-300 text-xs font-semibold px-2 py-1 rounded shrink-0"
+                              >
+                                حذف
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                     {patientData.attachments.length > 0 && (
                       <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-                        {patientData.attachments.length} ملف{''.repeat(patientData.attachments.length > 1 ? 's' : '')} مرفق{''.repeat(patientData.attachments.length > 1 ? 'ات' : '')}
+                        تم تجهيز {patientData.attachments.length} {patientData.attachments.length === 1 ? 'صورة مرفقة' : 'صور مرفقة'} للطبيب ✓
                       </p>
                     )}
                   </div>

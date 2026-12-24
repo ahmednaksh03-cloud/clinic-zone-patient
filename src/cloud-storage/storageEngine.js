@@ -821,12 +821,27 @@ class PatientPortalStorageEngine {
       console.warn('ensure patient record failed (non-blocking):', ensureErr);
     }
 
-    // Keep attachments compact (only valid <= 160 KB data URLs, max 3)
+    // Keep attachments compact (only valid <= 240 KB data URLs or https URLs, max 3)
     const safeAttachments = Array.isArray(attachments)
       ? attachments
-          .filter((att) => att && typeof att.dataUrl === 'string' && att.dataUrl.length <= 180 * 1024)
+          .filter((att) => {
+            if (!att) return false;
+            const val = typeof att.dataUrl === 'string' ? att.dataUrl : (typeof att.url === 'string' ? att.url : '');
+            if (!val) return false;
+            if (/^https?:\/\//i.test(val)) return true;
+            return /^data:(image\/|application\/pdf)/i.test(val) && val.length <= 240 * 1024;
+          })
           .slice(0, 3)
-          .map((att) => ({ name: String(att.name || 'مرفق'), type: String(att.type || 'image/jpeg'), size: Number(att.size || 0), dataUrl: att.dataUrl }))
+          .map((att) => {
+            const val = att.dataUrl || att.url;
+            return {
+              name: String(att.name || 'مرفق طبي'),
+              type: String(att.type || 'image/jpeg'),
+              size: Number(att.size || val.length || 0),
+              dataUrl: val,
+              url: val,
+            };
+          })
       : [];
 
     // Create appointment with normalized string clinicId
@@ -873,6 +888,36 @@ class PatientPortalStorageEngine {
 
     await appointmentsApi.create(appointmentId, appointment);
 
+    // Mirror patient-uploaded attachments into medicalRecords so the Doctor Portal
+    // displays them across Appointments, Patients, and Medical Records without bloating
+    // the patient document over Firestore's 1 MB limit.
+    if (safeAttachments.length > 0) {
+      try {
+        const recordId = `rec_att_${appointmentId}`;
+        await medicalRecordsApi.create(recordId, {
+          id: recordId,
+          clinicId: clinicIdStr,
+          clinicName: this.currentClinic.name || '',
+          appointmentId,
+          patientId: this.currentPatient.id,
+          patientName: this.currentPatient.name || '',
+          patientPhone: this.currentPatient.phone || '',
+          type: 'medical_record',
+          status: 'pending',
+          source: 'patient_portal',
+          date,
+          diagnosis: `مرفقات طبية مرفوعة من المريض (${safeAttachments.length})`,
+          notes: appointment.notes || appointment.reason || 'صور/مرفقات مرفوعة أثناء حجز الموعد',
+          details: appointment.notes || appointment.reason || 'صور/مرفقات مرفوعة أثناء حجز الموعد',
+          attachments: safeAttachments,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      } catch (recErr) {
+        console.warn('medicalRecord attachment mirror skipped (non-blocking):', recErr?.message || recErr);
+      }
+    }
+
     // Push instant real-time notification into Doctor Portal's bell / secretary feed
     try {
       const notifId = `cli_notif_apt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -889,11 +934,36 @@ class PatientPortalStorageEngine {
         date: appointment.date,
         time: appointment.time,
         unread: true,
+        // The matching pushRequests document owns background delivery.
+        silent: true,
         createdAt: new Date().toISOString(),
         createdAtMs: Date.now(),
       });
     } catch (notifErr) {
       console.warn('clinicNotification creation skipped (non-blocking):', notifErr?.message || notifErr);
+    }
+
+    // Queue a real background push so the clinic team is notified even when
+    // the Doctor Portal is closed. Cloud Functions fan this out to FCM tokens.
+    try {
+      const pushId = `push_apt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await setDocument('pushRequests', pushId, {
+        id: pushId,
+        title: `حجز أونلاين جديد — ${appointment.patientName || 'مريض'}`,
+        body: `${appointment.date} الساعة ${appointment.time}${appointment.serviceName ? ` • ${appointment.serviceName}` : ''}${appointment.patientPhone ? ` • ${appointment.patientPhone}` : ''}`,
+        url: '/appointments',
+        audience: 'clinic',
+        role: 'doctor',
+        clinicId: clinicIdStr,
+        type: 'appointment',
+        appointmentId,
+        tag: `cz-booking-${appointmentId}`,
+        status: 'pending',
+        source: 'clinic-zone-patient',
+        silent: false,
+      });
+    } catch (pushErr) {
+      console.warn('pushRequest creation skipped (non-blocking):', pushErr?.message || pushErr);
     }
 
     // Update marketing lead status (non-blocking so booking always succeeds)

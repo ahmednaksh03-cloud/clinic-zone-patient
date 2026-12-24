@@ -566,3 +566,51 @@ html[data-theme] .btn-secondary {
     max-width: 100%;
   }
 }
+
+/* ==========================================================================
+   Unified Laptop / iPad / Mobile performance profile (< 1024px)
+   Solid Obsidian/Metallic-Gold surfaces replace compositor-heavy blur and
+   stacked shadows. Continuous decorative motion is stopped on touch devices.
+   ========================================================================== */
+@media (max-width: 1023px) {
+  html,
+  body,
+  #root {
+    background: #0a0a0c !important;
+    color-scheme: dark;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  [class*="backdrop-blur"],
+  [style*="backdrop-filter"],
+  .glass,
+  .glass-strong,
+  .glass-card {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: #121216 !important;
+    background-image: none !important;
+    border-color: #d4af37 !important;
+    box-shadow: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .cz-safe-top {
+    padding-top: max(env(safe-area-inset-top, 0px), 0px) !important;
+  }
+  .cz-safe-bottom {
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 0px) !important;
+  }
+  .cz-safe-inline {
+    padding-inline: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) !important;
+  }
+}
