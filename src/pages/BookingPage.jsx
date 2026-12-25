@@ -22,12 +22,55 @@ import {
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
+import { formatWhatsAppUrl } from '../utils/whatsapp';
+import InteractiveLightbox from '../components/InteractiveLightbox';
 
-// Reliable async Canvas image compression for optional medical attachments (<= 90 KB)
-// Small payloads keep Firestore documents light and prevent mobile memory spikes.
+// Reliable async Canvas image compression for optional medical attachments (images <= 80 KB)
+// PDFs try Firebase Storage first, then fall back to compact inline dataUrl (<= 650 KB)
+const MAX_ATTACHMENTS = 8;
 const MAX_WIDTH = 800;
 const MAX_HEIGHT = 800;
-const MAX_DATA_URL_BYTES = 90 * 1024;
+const MAX_DATA_URL_BYTES = 80 * 1024;
+const MAX_PDF_INLINE_BYTES = 650 * 1024;
+
+const readFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve(String(e.target?.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+    reader.readAsDataURL(file);
+  });
+
+const processMedicalFile = async (file) => {
+  const isPdf = file?.type === 'application/pdf' || /\.pdf$/i.test(file?.name || '');
+  if (isPdf) {
+    // 1. Try Firebase Storage first so even large PDFs upload seamlessly
+    const uploaded = await storageEngine.uploadMedicalAttachment(file).catch(() => null);
+    if (uploaded?.url) {
+      return {
+        name: file.name || 'document.pdf',
+        type: 'application/pdf',
+        size: Number(file.size || 0),
+        url: uploaded.url,
+        dataUrl: '',
+      };
+    }
+    // 2. Fallback to inline dataUrl if small enough for Firestore document splitting
+    const dataUrl = await readFileAsDataUrl(file);
+    if (dataUrl.length > MAX_PDF_INLINE_BYTES) {
+      throw new Error(`ملف PDF "${file.name}" كبير جداً للحفظ المباشر (الحد الأقصى ~450KB عند عدم تفعيل Storage). يرجى ضغط الملف أو اختيار نسخة أصغر.`);
+    }
+    return {
+      name: file.name || 'document.pdf',
+      type: 'application/pdf',
+      size: Number(file.size || dataUrl.length || 0),
+      dataUrl,
+      url: dataUrl,
+    };
+  }
+
+  return await compressImageToDataUrl(file);
+};
 
 const compressImageToDataUrl = (file) =>
   new Promise((resolve, reject) => {
@@ -135,7 +178,10 @@ export default function BookingPage({ clinicInfo }) {
   const [selectedDate, setSelectedDate] = useState('');
   const [availableSlots, setAvailableSlots] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
+  const [queueInfo, setQueueInfo] = useState({ count: 0, nextQueueNumber: 1 });
   const [selectedTime, setSelectedTime] = useState('');
+  const [previewAttachment, setPreviewAttachment] = useState(null);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
   const attachmentsRef = useRef(null);
 
   useEffect(() => {
@@ -180,6 +226,8 @@ export default function BookingPage({ clinicInfo }) {
   const services = useMemo(() => (Array.isArray(config?.services) ? config.services : []).filter(s => s && s.enabled !== false), [config]);
   const selectedServiceObj = useMemo(() => services.find(s => s.id === selectedService) || null, [services, selectedService]);
   const workingHours = config?.workingHours || {};
+  const bookingMode = (config?.bookingMode || config?.booking?.bookingMode) === 'queue' ? 'queue' : 'slots';
+  const isQueueMode = bookingMode === 'queue';
   const slotDuration = Number(config?.booking?.slotDuration || config?.bookingSlotDuration || 30) || 30;
   const maxAdvanceDays = Number(config?.booking?.advanceBookingDays || config?.bookingMaxAdvanceDays || 30) || 30;
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
@@ -220,6 +268,15 @@ export default function BookingPage({ clinicInfo }) {
     }
   }, [config, selectedDate, maxAdvanceDays, today]); // eslint-disable-line
 
+  // Clear selectedDate instantly if doctor closes that day in real time
+  useEffect(() => {
+    if (!selectedDate || !config) return;
+    if (!isDateAllowed(parseApiDate(selectedDate))) {
+      setSelectedDate('');
+      setSelectedTime('');
+    }
+  }, [config?.workingHours, selectedDate]); // eslint-disable-line
+
   useEffect(() => {
     let mounted = true;
     const loadSlots = async () => {
@@ -227,15 +284,23 @@ export default function BookingPage({ clinicInfo }) {
       setLoadingSlots(true);
       setError('');
       try {
-        const slots = await storageEngine.getAvailableSlots(selectedDate);
-        if (!mounted) return;
-        setAvailableSlots(Array.isArray(slots) ? slots : []);
-        // clear selected time if became unavailable
-        setSelectedTime((prev) => {
-          if (!prev) return prev;
-          const found = (slots || []).find(s => s.time === prev);
-          return found && found.available ? prev : '';
-        });
+        if (isQueueMode) {
+          const info = await storageEngine.getQueuePreview(selectedDate);
+          if (!mounted) return;
+          setQueueInfo(info || { count: 0, nextQueueNumber: 1 });
+          setAvailableSlots([]);
+          setSelectedTime('');
+        } else {
+          const slots = await storageEngine.getAvailableSlots(selectedDate);
+          if (!mounted) return;
+          setAvailableSlots(Array.isArray(slots) ? slots : []);
+          // clear selected time if became unavailable
+          setSelectedTime((prev) => {
+            if (!prev) return prev;
+            const found = (slots || []).find(s => s.time === prev);
+            return found && found.available ? prev : '';
+          });
+        }
       } catch (e) {
         console.error(e);
         if (mounted) {
@@ -248,7 +313,7 @@ export default function BookingPage({ clinicInfo }) {
     };
     loadSlots();
     return () => { mounted = false; };
-  }, [selectedDate, config]);
+  }, [selectedDate, config, isQueueMode]);
 
   const daysInGrid = useMemo(() => {
     const year = currentMonth.getFullYear();
@@ -321,7 +386,11 @@ export default function BookingPage({ clinicInfo }) {
   const handleConfirmBooking = async () => {
     setError('');
     if (!selectedDate) { setError('يرجى اختيار يوم الحجز.'); return; }
-    if (!selectedTime) { setError('يرجى اختيار وقت الحجز.'); return; }
+    if (!isDateAllowed(parseApiDate(selectedDate))) {
+      setError('هذا اليوم مغلق (إجازة) حسب جدول العيادة. يرجى اختيار يوم عمل آخر.');
+      return;
+    }
+    if (!isQueueMode && !selectedTime) { setError('يرجى اختيار وقت الحجز.'); return; }
     if (!bookingEnabled) { setError('الحجز الأونلاين مغلق حاليًا. يرجى التواصل مع العيادة.'); return; }
 
     setSubmitting(true);
@@ -341,7 +410,7 @@ export default function BookingPage({ clinicInfo }) {
 
       const appointment = await storageEngine.bookAppointment({
         date: selectedDate,
-        time: selectedTime,
+        time: isQueueMode ? '' : selectedTime,
         serviceId: selectedService || '',
         reason: patientData.reason || '',
         age: toLatinDigits(patientData.age).replace(/[^0-9]/g, ''),
@@ -485,7 +554,7 @@ export default function BookingPage({ clinicInfo }) {
                 <div className="flex items-center justify-between gap-3 mb-4">
                   <div className="flex items-center gap-2">
                     <CalendarDays className="w-5 h-5 text-primary-600" />
-                    <h2 className="text-xl font-bold">اختر اليوم والوقت</h2>
+                    <h2 className="text-xl font-bold">{isQueueMode ? 'اختر يوم الحجز (بالأسبقية)' : 'اختر اليوم والوقت'}</h2>
                   </div>
                   <div className="flex items-center gap-2">
                     <button type="button" onClick={() => canGoPrevMonth && setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1))} disabled={!canGoPrevMonth} className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 disabled:opacity-40"><ChevronRight className="w-4 h-4" /></button>
@@ -523,39 +592,64 @@ export default function BookingPage({ clinicInfo }) {
                 </div>
 
                 <div className="mt-6">
-                  <div className="flex items-center justify-between gap-3 mb-3">
-                    <h3 className="font-semibold flex items-center gap-2"><Clock className="w-4 h-4 text-primary-600" /> المواعيد المتاحة</h3>
-                    <span className="text-xs text-gray-500 dark:text-gray-400">مدة الكشف: {slotDuration} دقيقة</span>
-                  </div>
-
-                  {!selectedDate ? (
-                    <div className="text-sm text-gray-500 dark:text-gray-400 p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50">اختر يومًا أولاً لعرض المواعيد المتاحة.</div>
-                  ) : loadingSlots ? (
-                    <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50 text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> جارٍ تحميل المواعيد...</div>
-                  ) : availableSlots.length === 0 ? (
-                    <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-900/30 text-sm text-amber-800 dark:text-amber-300">لا توجد مواعيد متاحة في هذا اليوم. جرّب يومًا آخر.</div>
-                  ) : (
-                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
-                      {availableSlots.map((slot) => {
-                        const selected = selectedTime === slot.time;
-                        return (
-                          <button
-                            key={slot.time}
-                            type="button"
-                            disabled={!slot.available}
-                            onClick={() => setSelectedTime(slot.time)}
-                            className={`px-2 py-2.5 rounded-lg text-sm border transition-colors ${
-                              selected ? 'bg-primary-600 text-white border-primary-600' :
-                              slot.available ? 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-primary-300' :
-                              'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 cursor-not-allowed line-through'
-                            }`}
-                            title={slot.available ? 'متاح' : 'محجوز'}
-                          >
-                            {fmtTimeAr(slot.time)}
-                          </button>
-                        );
-                      })}
+                  {isQueueMode ? (
+                    <div className="rounded-2xl border p-5 space-y-2" style={{ backgroundColor: 'var(--portal-soft)', borderColor: 'var(--portal-primary)' }}>
+                      <div className="flex items-center gap-2 font-extrabold text-base" style={{ color: 'var(--portal-primary)' }}>
+                        <Clock className="w-5 h-5" />
+                        نظام الحجز بالأسبقية
+                      </div>
+                      {!selectedDate ? (
+                        <p className="text-sm text-gray-600 dark:text-gray-300">اختر يوماً مفتوحاً من التقويم أعلاه لمعرفة رقم دورك المتوقع.</p>
+                      ) : loadingSlots ? (
+                        <p className="text-sm flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> جارٍ حساب ترتيب الحجز...</p>
+                      ) : (
+                        <div className="space-y-1">
+                          <p className="text-base sm:text-lg font-black" style={{ color: 'var(--portal-text)' }}>
+                            حجزك بالأسبقية — رقم الدور المتوقع: <span className="inline-block px-2.5 py-0.5 rounded-lg text-white font-mono" style={{ backgroundColor: 'var(--portal-primary)' }}>#{queueInfo.nextQueueNumber}</span>
+                          </p>
+                          <p className="text-xs text-gray-600 dark:text-gray-300">
+                            الدخول بأسبقية الحضور يوم {fmtDateAr(selectedDate)} • الحجوزات الحالية لهذا اليوم: {queueInfo.count}
+                          </p>
+                        </div>
+                      )}
                     </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-3 mb-3">
+                        <h3 className="font-semibold flex items-center gap-2"><Clock className="w-4 h-4 text-primary-600" /> المواعيد المتاحة</h3>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">مدة الكشف: {slotDuration} دقيقة</span>
+                      </div>
+
+                      {!selectedDate ? (
+                        <div className="text-sm text-gray-500 dark:text-gray-400 p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50">اختر يومًا أولاً لعرض المواعيد المتاحة.</div>
+                      ) : loadingSlots ? (
+                        <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50 text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> جارٍ تحميل المواعيد...</div>
+                      ) : availableSlots.length === 0 ? (
+                        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-900/30 text-sm text-amber-800 dark:text-amber-300">لا توجد مواعيد متاحة في هذا اليوم. جرّب يومًا آخر.</div>
+                      ) : (
+                        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                          {availableSlots.map((slot) => {
+                            const selected = selectedTime === slot.time;
+                            return (
+                              <button
+                                key={slot.time}
+                                type="button"
+                                disabled={!slot.available}
+                                onClick={() => setSelectedTime(slot.time)}
+                                className={`px-2 py-2.5 rounded-lg text-sm border transition-colors ${
+                                  selected ? 'bg-primary-600 text-white border-primary-600' :
+                                  slot.available ? 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-primary-300' :
+                                  'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 cursor-not-allowed line-through'
+                                }`}
+                                title={slot.available ? 'متاح' : 'محجوز'}
+                              >
+                                {fmtTimeAr(slot.time)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -591,15 +685,20 @@ export default function BookingPage({ clinicInfo }) {
                   <h3 className="font-semibold mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-primary-600" /> ملاحظة للطبيب (اختياري)</h3>
                   <textarea className="glass-input min-h-[100px]" value={patientData.notes} onChange={(e) => setPatientData(p => ({ ...p, notes: e.target.value }))} placeholder="اكتب أي ملاحظة أو شكوى مختصرة..." />
                 </div>
-                {/* Medical attachments upload section */}
+                {/* Medical attachments upload section (Images + PDF, up to 8 files) */}
                 <div className="card-surface p-5 bg-primary-50/50 dark:bg-primary-900/10 border-primary-100 dark:border-primary-900/30">
-                  <h3 className="font-semibold mb-3">الملفات الطبية المرفقة</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">يمكنك رفع صور الأشعة أو الوثائق الطبية (الحد الأقصى 2 ميجابايت)</p>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h3 className="font-semibold">الملفات الطبية المرفقة</h3>
+                    <span className="text-xs font-bold text-primary-600">{patientData.attachments.length} / {MAX_ATTACHMENTS}</span>
+                  </div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">
+                    رفع ملفات طبية (صور أو PDF — حتى 8 ملفات)
+                  </p>
                   <div className="flex flex-col gap-2">
                     <input
                       id="booking-attachments-input"
                       type="file"
-                      accept="image/*"
+                      accept="image/*,application/pdf,.pdf"
                       multiple
                       className="hidden"
                       ref={attachmentsRef}
@@ -607,48 +706,70 @@ export default function BookingPage({ clinicInfo }) {
                         const selectedFiles = Array.from(e.target.files || []);
                         e.target.value = '';
                         if (selectedFiles.length === 0) return;
-                        const remaining = 3 - (patientData.attachments?.length || 0);
+                        const remaining = MAX_ATTACHMENTS - (patientData.attachments?.length || 0);
                         if (remaining <= 0) {
-                          setError('الحد الأقصى 3 صور مرفقة للحجز الواحد');
+                          setError(`الحد الأقصى ${MAX_ATTACHMENTS} ملفات مرفقة للحجز الواحد`);
                           return;
                         }
+                        setUploadingFiles(true);
                         try {
-                          const compressed = await Promise.all(
-                            selectedFiles.slice(0, remaining).map(compressImageToDataUrl)
-                          );
+                          const toProcess = selectedFiles.slice(0, remaining);
+                          const processed = [];
+                          const keptFiles = [];
+                          for (const f of toProcess) {
+                            const item = await processMedicalFile(f);
+                            processed.push(item);
+                            keptFiles.push(f);
+                          }
                           setPatientData((p) => ({
                             ...p,
-                            attachments: [...(p.attachments || []), ...compressed],
-                            attachmentFiles: [...(p.attachmentFiles || []), ...selectedFiles.slice(0, remaining)],
+                            attachments: [...(p.attachments || []), ...processed],
+                            attachmentFiles: [...(p.attachmentFiles || []), ...keptFiles],
                           }));
                           setError('');
-                        } catch (imgErr) {
-                          setError(imgErr?.message || 'تعذر معالجة الصورة المرفقة');
+                        } catch (fileErr) {
+                          setError(fileErr?.message || 'تعذر معالجة الملف المرفق');
+                        } finally {
+                          setUploadingFiles(false);
                         }
                       }}
                     />
-                    <label htmlFor="booking-attachments-input" className="btn-secondary px-4 py-2 rounded-xl text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
-                      <Image className="w-4 h-4" />
-                      رفع صورة طبية (حتى 3 صور)
+                    <label htmlFor="booking-attachments-input" className="btn-secondary px-4 py-2.5 rounded-xl text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
+                      {uploadingFiles ? <Loader2 className="w-4 h-4 animate-spin" /> : <Image className="w-4 h-4" />}
+                      {uploadingFiles ? 'جارٍ معالجة الملفات...' : 'رفع ملفات طبية (صور أو PDF — حتى 8 ملفات)'}
                     </label>
-                    {patientData.attachmentFiles.length > 0 && (
-                      <div className="grid grid-cols-1 gap-2">
-                        {patientData.attachmentFiles.map((f, i) => {
-                          const previewUrl = patientData.attachments?.[i]?.dataUrl || '';
+                    {patientData.attachments.length > 0 && (
+                      <div className="grid grid-cols-1 gap-2 mt-1">
+                        {patientData.attachments.map((att, i) => {
+                          const isPdf = String(att?.type || '').toLowerCase().includes('pdf') || /\.pdf$/i.test(String(att?.name || ''));
+                          const previewUrl = att?.dataUrl || att?.url || '';
                           return (
-                            <div key={i} className="flex items-center gap-2.5 p-2 rounded-xl text-xs border border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
-                              {previewUrl && (
-                                <img src={previewUrl} alt={f.name || 'مرفق'} className="w-10 h-10 rounded-lg object-cover border border-gray-300 dark:border-gray-700 shrink-0" />
-                              )}
+                            <div
+                              key={i}
+                              onClick={() => setPreviewAttachment(att)}
+                              className="flex items-center gap-2.5 p-2 rounded-xl text-xs border border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 cursor-pointer hover:border-primary-500 transition-colors"
+                            >
+                              {isPdf ? (
+                                <div className="w-10 h-10 rounded-lg bg-red-500/15 border border-red-500/30 flex flex-col items-center justify-center text-red-500 shrink-0">
+                                  <FileText className="w-4 h-4" />
+                                  <span className="text-[8px] font-black">PDF</span>
+                                </div>
+                              ) : previewUrl ? (
+                                <img src={previewUrl} alt={att.name || 'مرفق'} className="w-10 h-10 rounded-lg object-cover border border-gray-300 dark:border-gray-700 shrink-0" />
+                              ) : null}
                               <div className="min-w-0 flex-1">
-                                <p className="truncate font-medium">{f.name || 'صورة طبية'}</p>
+                                <p className="truncate font-medium flex items-center gap-1.5">
+                                  {isPdf && <span className="px-1.5 py-0.5 rounded bg-red-500/15 text-red-500 text-[9px] font-black shrink-0">PDF</span>}
+                                  <span className="truncate">{att.name || (isPdf ? 'ملف PDF طبي' : 'صورة طبية')}</span>
+                                </p>
                                 <p className="text-[10px] text-gray-500">
-                                  {Math.max(1, Math.round((patientData.attachments?.[i]?.size || 0) / 1024))} KB بعد الضغط
+                                  {att.size > 0 ? `${Math.max(1, Math.round(att.size / 1024))} KB` : 'جاهز للرفع'} • اضغط للمعاينة
                                 </p>
                               </div>
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
                                   const newAttachments = patientData.attachments.filter((_, idx) => idx !== i);
                                   const newAttachmentFiles = patientData.attachmentFiles.filter((_, idx2) => idx2 !== i);
                                   setPatientData(p => ({
@@ -657,7 +778,7 @@ export default function BookingPage({ clinicInfo }) {
                                     attachmentFiles: newAttachmentFiles
                                   }));
                                 }}
-                                className="text-red-500 hover:text-red-300 text-xs font-semibold px-2 py-1 rounded shrink-0"
+                                className="text-red-500 hover:text-red-600 text-xs font-semibold px-2 py-1 rounded shrink-0"
                               >
                                 حذف
                               </button>
@@ -667,8 +788,8 @@ export default function BookingPage({ clinicInfo }) {
                       </div>
                     )}
                     {patientData.attachments.length > 0 && (
-                      <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-                        تم تجهيز {patientData.attachments.length} {patientData.attachments.length === 1 ? 'صورة مرفقة' : 'صور مرفقة'} للطبيب ✓
+                      <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                        تم تجهيز {patientData.attachments.length} / {MAX_ATTACHMENTS} ملفات مرفقة للطبيب ✓
                       </p>
                     )}
                   </div>
@@ -680,14 +801,29 @@ export default function BookingPage({ clinicInfo }) {
                     <p><span className="text-gray-500">الاسم:</span> <span className="font-medium">{patientData.name || '-'}</span></p>
                     <p><span className="text-gray-500">الهاتف:</span> <span className="font-medium" dir="ltr">{patientData.phone || '-'}</span></p>
                     <p><span className="text-gray-500">اليوم:</span> <span className="font-medium">{selectedDate ? fmtDateAr(selectedDate) : 'لم يتم الاختيار'}</span></p>
-                    <p><span className="text-gray-500">الوقت:</span> <span className="font-medium">{selectedTime ? fmtTimeAr(selectedTime) : 'لم يتم الاختيار'}</span></p>
+                    {isQueueMode ? (
+                      <p><span className="text-gray-500">الدور:</span> <span className="font-bold text-primary-600">{selectedDate ? `بالأسبقية — الدور المتوقع #${queueInfo.nextQueueNumber}` : 'لم يتم الاختيار'}</span></p>
+                    ) : (
+                      <p><span className="text-gray-500">الوقت:</span> <span className="font-medium">{selectedTime ? fmtTimeAr(selectedTime) : 'لم يتم الاختيار'}</span></p>
+                    )}
                     <p><span className="text-gray-500">الخدمة:</span> <span className="font-medium">{selectedServiceObj ? (selectedServiceObj.name || selectedServiceObj.title) : 'حجز عام / كشف'}</span></p>
                   </div>
                 </div>
 
                 <div className="flex gap-2">
                   <button type="button" onClick={() => setStep(1)} className="btn-secondary px-4 py-3">رجوع</button>
-                  <button type="button" onClick={() => { if (!selectedDate || !selectedTime) { setError('يرجى اختيار اليوم والوقت أولاً.'); return; } setError(''); setStep(3); }} className="btn-primary flex-1 py-3 justify-center">متابعة للتأكيد</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!selectedDate) { setError('يرجى اختيار اليوم أولاً.'); return; }
+                      if (!isQueueMode && !selectedTime) { setError('يرجى اختيار اليوم والوقت أولاً.'); return; }
+                      setError('');
+                      setStep(3);
+                    }}
+                    className="btn-primary flex-1 py-3 justify-center"
+                  >
+                    متابعة للتأكيد
+                  </button>
                 </div>
               </div>
             </motion.div>
@@ -713,7 +849,11 @@ export default function BookingPage({ clinicInfo }) {
                   <h3 className="font-semibold mb-2">تفاصيل الموعد</h3>
                   <p><span className="text-gray-500">العيادة:</span> {clinicName}</p>
                   <p><span className="text-gray-500">التاريخ:</span> {fmtDateAr(selectedDate)}</p>
-                  <p><span className="text-gray-500">الوقت:</span> {fmtTimeAr(selectedTime)}</p>
+                  {isQueueMode ? (
+                    <p><span className="text-gray-500">الترتيب:</span> <span className="font-bold text-primary-600">حجزك بالأسبقية — رقم الدور المتوقع: #{queueInfo.nextQueueNumber}</span></p>
+                  ) : (
+                    <p><span className="text-gray-500">الوقت:</span> {fmtTimeAr(selectedTime)}</p>
+                  )}
                   <p><span className="text-gray-500">الخدمة:</span> {selectedServiceObj ? (selectedServiceObj.name || selectedServiceObj.title) : 'حجز عام / كشف'}</p>
                   {selectedPriceInfo?.label && <p><span className="text-gray-500">السعر:</span> {selectedPriceInfo.label}</p>}
                 </div>
@@ -753,8 +893,12 @@ export default function BookingPage({ clinicInfo }) {
                   <span className="font-medium">{fmtDateAr(successAppointment.date)}</span>
                 </div>
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm text-gray-500">الوقت</span>
-                  <span className="font-medium">{fmtTimeAr(successAppointment.time)}</span>
+                  <span className="text-sm text-gray-500">{successAppointment.bookingMode === 'queue' || successAppointment.queueNumber ? 'رقم الدور (بالأسبقية)' : 'الوقت'}</span>
+                  <span className="font-bold">
+                    {successAppointment.bookingMode === 'queue' || successAppointment.queueNumber
+                      ? `#${successAppointment.queueNumber || 1} — الدخول بأسبقية الحضور`
+                      : fmtTimeAr(successAppointment.time)}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm text-gray-500">الخدمة</span>
@@ -768,13 +912,17 @@ export default function BookingPage({ clinicInfo }) {
 
               <div className="flex flex-col sm:flex-row gap-3 justify-center flex-wrap">
                 {(() => {
-                  const rawWa = String(config?.contact?.whatsapp || config?.contact?.phone || clinicInfo?.phone || '').replace(/\D/g, '');
-                  if (!rawWa) return null;
-                  const waPhone = rawWa.startsWith('00') ? rawWa.slice(2) : rawWa.startsWith('01') && rawWa.length === 11 ? `2${rawWa}` : rawWa.startsWith('0') ? `20${rawWa.slice(1)}` : rawWa;
-                  const waText = `مرحباً، تم إرسال طلب حجز أونلاين:\nالاسم: ${successAppointment.patientName}\nالهاتف: ${successAppointment.patientPhone}\nالتاريخ: ${successAppointment.date}\nالوقت: ${fmtTimeAr(successAppointment.time)}\nرقم مرجعي: ${successAppointment.id}`;
+                  const rawWa = String(config?.contact?.whatsapp || config?.contact?.phone || clinicInfo?.phone || '');
+                  if (!rawWa.trim()) return null;
+                  const timeOrQueue = successAppointment.bookingMode === 'queue' || successAppointment.queueNumber
+                    ? `رقم الدور (بالأسبقية): #${successAppointment.queueNumber || 1}`
+                    : `الوقت: ${fmtTimeAr(successAppointment.time)}`;
+                  const waText = `مرحباً، تم إرسال طلب حجز أونلاين:\nالاسم: ${successAppointment.patientName}\nالهاتف: ${successAppointment.patientPhone}\nالتاريخ: ${successAppointment.date}\n${timeOrQueue}\nرقم مرجعي: ${successAppointment.id}`;
+                  const waHref = formatWhatsAppUrl(rawWa, waText);
+                  if (!waHref) return null;
                   return (
                     <a
-                      href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waText)}`}
+                      href={waHref}
                       target="_blank"
                       rel="noreferrer"
                       className="px-6 py-3 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-2 transition-colors"
@@ -790,6 +938,11 @@ export default function BookingPage({ clinicInfo }) {
           )}
         </AnimatePresence>
       </div>
+
+      <InteractiveLightbox
+        item={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
     </div>
   );
 }

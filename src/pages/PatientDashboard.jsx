@@ -20,9 +20,58 @@ import {
   Stethoscope,
   Printer,
   Share2,
+  Upload,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
+import InteractiveLightbox from '../components/InteractiveLightbox';
+
+const MAX_DASHBOARD_FILES = 8;
+
+const readDashboardFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve(String(e.target?.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+    reader.readAsDataURL(file);
+  });
+
+const compressDashboardImage = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new window.Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > 800 || height > 800) {
+          const ratio = Math.min(800 / width, 800 / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        let best = '';
+        for (const q of [0.78, 0.62, 0.48, 0.36]) {
+          const out = canvas.toDataURL('image/jpeg', q);
+          if (!best || out.length < best.length) best = out;
+          if (out.length <= 80 * 1024) {
+            resolve({ name: file.name, type: 'image/jpeg', size: out.length, dataUrl: out });
+            return;
+          }
+        }
+        resolve({ name: file.name, type: 'image/jpeg', size: best.length, dataUrl: best });
+      };
+      img.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+      img.src = e.target?.result;
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+    reader.readAsDataURL(file);
+  });
 
 const TABS = [
   { id: 'appointments', label: 'مواعيدي', icon: Calendar },
@@ -161,6 +210,54 @@ export default function PatientDashboard({ clinicInfo }) {
   const [error, setError] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [loginForm, setLoginForm] = useState({ name: '', phone: '', email: '', gender: '', age: '' });
+  const [lightboxItem, setLightboxItem] = useState(null);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadSuccessMsg, setUploadSuccessMsg] = useState('');
+
+  const handleUploadMedicalFiles = async (e) => {
+    const selected = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!selected.length) return;
+    setError('');
+    setUploadSuccessMsg('');
+    if (selected.length > MAX_DASHBOARD_FILES) {
+      setError(`يمكنك رفع حتى ${MAX_DASHBOARD_FILES} ملفات في المرة الواحدة`);
+      return;
+    }
+    setUploadingFiles(true);
+    try {
+      const processed = [];
+      for (const file of selected.slice(0, MAX_DASHBOARD_FILES)) {
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+        if (isPdf) {
+          const uploaded = await storageEngine.uploadMedicalAttachment(file).catch(() => null);
+          if (uploaded?.url) {
+            processed.push({ name: file.name, type: 'application/pdf', size: Number(file.size || 0), url: uploaded.url });
+          } else {
+            const dataUrl = await readDashboardFileAsDataUrl(file);
+            if (dataUrl.length > 650 * 1024) {
+              throw new Error(`ملف PDF "${file.name}" كبير جداً (الحد الأقصى ~450KB بدون Storage).`);
+            }
+            processed.push({ name: file.name, type: 'application/pdf', size: Number(file.size || dataUrl.length), dataUrl });
+          }
+        } else if (file.type?.startsWith('image/')) {
+          processed.push(await compressDashboardImage(file));
+        }
+      }
+      if (processed.length === 0) {
+        setError('يرجى اختيار صور أو ملفات PDF صالحة');
+        return;
+      }
+      await storageEngine.addPatientMedicalAttachments(processed);
+      const recs = await storageEngine.getPatientMedicalRecords().catch(() => []);
+      setRecords(Array.isArray(recs) ? recs : []);
+      setUploadSuccessMsg(`تم رفع ${processed.length} ملف طبي بنجاح وإرساله للطبيب ✓`);
+    } catch (err) {
+      setError(err?.message || 'تعذر رفع الملفات الطبية');
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
 
   const loadAll = async (currentPatient) => {
     const [apts, recs, rx] = await Promise.all([
@@ -430,7 +527,12 @@ export default function PatientDashboard({ clinicInfo }) {
                           </div>
                           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600 dark:text-gray-400">
                             <span className="inline-flex items-center gap-1"><Calendar className="w-4 h-4" />{fmtDate(apt.date)}</span>
-                            <span className="inline-flex items-center gap-1"><Clock className="w-4 h-4" />{fmtTime(apt.time)}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-4 h-4" />
+                              {apt.bookingMode === 'queue' || apt.queueNumber
+                                ? `بالأسبقية — الدور #${apt.queueNumber || 1}`
+                                : fmtTime(apt.time)}
+                            </span>
                             {apt.doctorName && <span className="inline-flex items-center gap-1"><Stethoscope className="w-4 h-4" />{apt.doctorName}</span>}
                           </div>
                           {apt.notes && <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">ملاحظة: {apt.notes}</p>}
@@ -439,21 +541,25 @@ export default function PatientDashboard({ clinicInfo }) {
                               {apt.attachments.map((att, idx) => {
                                 const src = att?.dataUrl || att?.url || '';
                                 if (!src) return null;
+                                const isPdf = String(att?.type || '').toLowerCase().includes('pdf') || /^data:application\/pdf/i.test(src) || /\.pdf(\?|$)/i.test(String(att?.name || src));
                                 return (
-                                  <a
+                                  <button
                                     key={idx}
-                                    href={src}
-                                    download={att?.name || `attachment-${idx + 1}.jpg`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 p-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:border-amber-400 transition-colors"
-                                    title={att?.name || 'مرفق طبي'}
+                                    type="button"
+                                    onClick={() => setLightboxItem(att)}
+                                    className="inline-flex items-center gap-1.5 p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:border-amber-400 transition-colors cursor-pointer"
+                                    title={`معاينة ${att?.name || 'مرفق طبي'}`}
                                   >
-                                    {/^data:image\/|^https?:\/\//i.test(src) && (
+                                    {isPdf ? (
+                                      <div className="w-10 h-10 rounded bg-red-500/15 text-red-500 flex flex-col items-center justify-center shrink-0">
+                                        <FileText className="w-4 h-4" />
+                                        <span className="text-[8px] font-black">PDF</span>
+                                      </div>
+                                    ) : (
                                       <img src={src} alt={att?.name || 'مرفق'} className="w-10 h-10 rounded object-cover" />
                                     )}
                                     <span className="text-[11px] px-1 max-w-[120px] truncate">{att?.name || `مرفق ${idx + 1}`}</span>
-                                  </a>
+                                  </button>
                                 );
                               })}
                             </div>
@@ -477,6 +583,36 @@ export default function PatientDashboard({ clinicInfo }) {
 
           {activeTab === 'records' && (
             <motion.div key="records" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} className="space-y-3">
+              {/* Patient Medical Files Upload Card (Images + PDF, up to 8 files) */}
+              <div className="card-surface p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-sm sm:text-base">الملفات الطبية المرفقة</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    رفع ملفات طبية (صور أو PDF — حتى 8 ملفات) ليطّلع عليها الطبيب في ملفك
+                  </p>
+                  {uploadSuccessMsg && (
+                    <p className="text-xs text-emerald-600 font-bold mt-1">{uploadSuccessMsg}</p>
+                  )}
+                </div>
+                <div className="shrink-0">
+                  <input
+                    id="dashboard-attachments-input"
+                    type="file"
+                    accept="image/*,application/pdf,.pdf"
+                    multiple
+                    className="hidden"
+                    onChange={handleUploadMedicalFiles}
+                  />
+                  <label
+                    htmlFor="dashboard-attachments-input"
+                    className="btn-primary px-4 py-2.5 text-xs sm:text-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {uploadingFiles ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                    {uploadingFiles ? 'جارٍ الرفع...' : 'رفع ملفات طبية (صور أو PDF — حتى 8 ملفات)'}
+                  </label>
+                </div>
+              </div>
+
               {records.length === 0 ? (
                 <div className="card-surface p-8 text-center">
                   <FileText className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
@@ -500,6 +636,34 @@ export default function PatientDashboard({ clinicInfo }) {
                       {Array.isArray(rec.vitals) && rec.vitals.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-2">
                           {rec.vitals.map((v, i) => <span key={i} className="text-xs px-2 py-1 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">{typeof v === 'string' ? v : JSON.stringify(v)}</span>)}
+                        </div>
+                      )}
+                      {Array.isArray(rec.attachments) && rec.attachments.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {rec.attachments.map((att, idx) => {
+                            const src = att?.dataUrl || att?.url || '';
+                            if (!src) return null;
+                            const isPdf = String(att?.type || '').toLowerCase().includes('pdf') || /^data:application\/pdf/i.test(src) || /\.pdf(\?|$)/i.test(String(att?.name || src));
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => setLightboxItem(att)}
+                                className="inline-flex items-center gap-2 p-1.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:border-primary-500 transition-colors cursor-pointer"
+                                title={`معاينة ${att?.name || 'مرفق طبي'}`}
+                              >
+                                {isPdf ? (
+                                  <div className="w-10 h-10 rounded-lg bg-red-500/15 text-red-500 flex flex-col items-center justify-center shrink-0">
+                                    <FileText className="w-4 h-4" />
+                                    <span className="text-[8px] font-black">PDF</span>
+                                  </div>
+                                ) : (
+                                  <img src={src} alt={att?.name || 'مرفق'} className="w-10 h-10 rounded-lg object-cover shrink-0" />
+                                )}
+                                <span className="text-xs px-1 max-w-[140px] truncate">{att?.name || `مرفق ${idx + 1}`}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                       {/* Print/Share actions */}
@@ -592,6 +756,10 @@ export default function PatientDashboard({ clinicInfo }) {
           </motion.div>
         )}
       </AnimatePresence>
+      <InteractiveLightbox
+        item={lightboxItem}
+        onClose={() => setLightboxItem(null)}
+      />
     </div>
   );
 }

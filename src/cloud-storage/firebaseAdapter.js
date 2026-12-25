@@ -20,6 +20,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { sanitizeFirestorePayload } from '../utils/firestoreSanitize';
 
 // Firebase configuration from environment variables
@@ -37,6 +38,7 @@ const firebaseConfig = {
 let app = null;
 let db = null;
 let auth = null;
+let storage = null;
 let isInitialized = false;
 
 /**
@@ -58,6 +60,11 @@ export const initializeFirebase = () => {
       db = getFirestore(app);
     }
     auth = getAuth(app);
+    try {
+      storage = getStorage(app);
+    } catch {
+      storage = null;
+    }
     isInitialized = true;
     console.log('Firebase initialized successfully (Patient Portal)');
     return { app, db, auth };
@@ -134,6 +141,30 @@ export const onAuthStateChangedListener = (callback) => {
 export const getFirestoreInstance = () => {
   if (!db) initializeFirebase();
   return db;
+};
+
+/**
+ * Best-effort upload of a patient medical file (image or PDF) to Firebase Storage.
+ * Returns { url, path } or null if Storage is unavailable/denied so callers can
+ * cleanly fall back to compact Firestore storage.
+ */
+export const uploadMedicalAttachmentToStorage = async (clinicId, file) => {
+  try {
+    if (!app) initializeFirebase();
+    if (!storage) storage = getStorage(app);
+    if (!storage || !file) return null;
+    const safeClinic = String(clinicId || 'general').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeName = String(file.name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
+    const path = `medicalAttachments/${safeClinic}/${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${safeName}`;
+    const fileRef = storageRef(storage, path);
+    const contentType = file.type || (/\.pdf$/i.test(file.name || '') ? 'application/pdf' : 'image/jpeg');
+    await uploadBytes(fileRef, file, { contentType });
+    const url = await getDownloadURL(fileRef);
+    return { url, path, contentType };
+  } catch (err) {
+    console.warn('[Storage] Upload unavailable, falling back to Firestore:', err?.code || err?.message || err);
+    return null;
+  }
 };
 
 /**

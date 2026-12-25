@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
+import { formatWhatsAppUrl, formatSocialHandle, ensureExternalUrl } from '../utils/whatsapp';
+import InteractiveLightbox from '../components/InteractiveLightbox';
 import {
   Calendar,
   User,
@@ -29,6 +31,7 @@ import {
   Zap,
   ArrowUpLeft,
   CheckCircle2,
+  Globe,
 } from 'lucide-react';
 
 const InstagramIcon = ({ className = 'w-5 h-5' }) => (
@@ -36,6 +39,24 @@ const InstagramIcon = ({ className = 'w-5 h-5' }) => (
     <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
     <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
     <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+  </svg>
+);
+
+const FacebookIcon = ({ className = 'w-5 h-5' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5z" />
+  </svg>
+);
+
+const TikTokIcon = ({ className = 'w-5 h-5' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 0 0-.79-.05A6.34 6.34 0 0 0 3.15 15.2a6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V8.81a8.28 8.28 0 0 0 4.83 1.54V6.9a4.85 4.85 0 0 1-1.07-.21z" />
+  </svg>
+);
+
+const YouTubeIcon = ({ className = 'w-5 h-5' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.5A3.02 3.02 0 0 0 .5 6.19 31.6 31.6 0 0 0 0 12a31.6 31.6 0 0 0 .5 5.81 3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14A31.6 31.6 0 0 0 24 12a31.6 31.6 0 0 0-.5-5.81zM9.55 15.57V8.43L15.82 12l-6.27 3.57z" />
   </svg>
 );
 
@@ -214,7 +235,9 @@ export default function PatientPortal({ clinicInfo }) {
   const specialty = config?.specialty || config?.hero?.specialty || clinicInfo?.specialty || 'رعاية طبية متخصصة';
   const coverImage = config?.heroBackgroundImage || config?.hero?.backgroundImage || clinicInfo?.bannerUrl || '';
   const doctorImage = config?.doctorImage || config?.hero?.doctorImage || clinicInfo?.doctorPhotoUrl || '';
-    const logo = config?.logoUrl || config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '';
+  const logo = config && typeof config.logoUrl === 'string'
+    ? config.logoUrl
+    : (config?.appearance?.logo || clinicInfo?.logoUrl || clinicInfo?.logo || '');
   useEffect(() => {
     const fontName = config?.appearanceFontFamily || config?.appearance?.fontFamily;
     if (fontName && typeof document !== 'undefined') {
@@ -235,12 +258,25 @@ export default function PatientPortal({ clinicInfo }) {
   const workingHours = config?.workingHours || {};
   const contact = config?.contact || {};
   const phone = contact.phone || clinicInfo?.phone || '';
-  const whatsapp = (contact.whatsapp || phone || '').replace(/[^\d+]/g, '');
+  const whatsapp = contact.whatsapp || config?.contactWhatsAppNumber || phone || '';
   const email = contact.email || clinicInfo?.email || '';
   const address = contact.address || clinicInfo?.address || '';
-  const mapUrl = contact.mapUrl || clinicInfo?.mapUrl || '';
+  const mapUrl = contact.mapUrl || config?.contactMapEmbedUrl || clinicInfo?.mapUrl || '';
   const facebookUrl = contact.facebook || config?.contactFacebookUrl || '';
   const instagramUrl = contact.instagram || config?.contactInstagramUrl || '';
+  const tiktokUrl = contact.tiktok || config?.contactTikTokUrl || '';
+  const youtubeUrl = contact.youtube || config?.contactYouTubeUrl || '';
+  const websiteUrl = contact.website || config?.contactWebsiteUrl || '';
+  const bookingMode = (config?.bookingMode || config?.booking?.bookingMode) === 'queue' ? 'queue' : 'slots';
+  const isQueueMode = bookingMode === 'queue';
+  const socialCards = [
+    facebookUrl && { id: 'facebook', label: 'فيسبوك', handle: formatSocialHandle(facebookUrl, 'facebook'), url: ensureExternalUrl(facebookUrl), bg: '#1877F2', Icon: FacebookIcon },
+    instagramUrl && { id: 'instagram', label: 'إنستجرام', handle: formatSocialHandle(instagramUrl, 'instagram'), url: ensureExternalUrl(instagramUrl), bg: 'linear-gradient(135deg, #F58529 0%, #DD2A7B 55%, #8134AF 100%)', Icon: InstagramIcon },
+    mapUrl && { id: 'maps', label: 'خرائط جوجل', handle: formatSocialHandle(mapUrl, 'maps'), url: ensureExternalUrl(mapUrl), bg: '#059669', Icon: MapPin },
+    tiktokUrl && { id: 'tiktok', label: 'تيك توك', handle: formatSocialHandle(tiktokUrl, 'tiktok'), url: ensureExternalUrl(tiktokUrl), bg: '#111827', Icon: TikTokIcon },
+    youtubeUrl && { id: 'youtube', label: 'يوتيوب', handle: formatSocialHandle(youtubeUrl, 'youtube'), url: ensureExternalUrl(youtubeUrl), bg: '#FF0000', Icon: YouTubeIcon },
+    websiteUrl && { id: 'website', label: 'الموقع الإلكتروني', handle: formatSocialHandle(websiteUrl, 'website'), url: ensureExternalUrl(websiteUrl), bg: 'var(--portal-primary)', Icon: Globe },
+  ].filter(Boolean);
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
   const servicesVisible = (config?.features?.showServices ?? config?.servicesEnabled ?? true) !== false;
   const reviewsVisible = (config?.features?.showReviews ?? config?.featuresReviews ?? true) !== false;
@@ -336,9 +372,7 @@ export default function PatientPortal({ clinicInfo }) {
     navigate(`/clinic/${clinicInfo.slug}/booking${qs}`);
   };
 
-  const whatsappLink = whatsapp
-    ? `https://wa.me/${whatsapp.startsWith('00') ? whatsapp.slice(2) : whatsapp.replace(/^\+/, '')}`
-    : '';
+  const whatsappLink = whatsapp ? formatWhatsAppUrl(whatsapp) : '';
 
   return (
     <div
@@ -347,8 +381,8 @@ export default function PatientPortal({ clinicInfo }) {
     >
       {/* Top Navbar */}
       <header
-        className="sticky top-0 z-40 backdrop-blur-xl border-b"
-        style={{ backgroundColor: 'color-mix(in srgb, var(--portal-surface) 86%, transparent)', borderColor: 'var(--portal-border)' }}
+        className="portal-mobile-header sticky top-0 z-40 border-b shadow-sm"
+        style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)', color: 'var(--portal-text)' }}
       >
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -410,8 +444,8 @@ export default function PatientPortal({ clinicInfo }) {
             </button>
             <button
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="md:hidden p-2 rounded-xl border"
-              style={{ borderColor: 'var(--portal-border)', color: 'var(--portal-text)' }}
+              className="md:hidden p-2 rounded-xl border transition-colors"
+              style={{ borderColor: 'var(--portal-border)', backgroundColor: 'var(--portal-bg)', color: 'var(--portal-text)' }}
               aria-label="القائمة"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -576,36 +610,6 @@ export default function PatientPortal({ clinicInfo }) {
                   </a>
                 )}
               </div>
-
-              {/* Stats Cards — rendered dynamically from doctor settings */}
-              {config?.heroShowStats !== false && statsList.length > 0 && (
-                <div className="grid grid-cols-2 gap-3 pt-2 max-w-xl">
-                  {statsList.map((stat, index) => {
-                    const StatIcon = resolveIcon(
-                      stat.icon,
-                      [Award, Heart, Star][index % 3]
-                    );
-                    return (
-                      <div
-                        key={stat.id}
-                        className="rounded-2xl border p-3.5 shadow-sm backdrop-blur-md transition-transform hover:-translate-y-0.5"
-                        style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                          <span
-                            className="w-7 h-7 rounded-lg flex items-center justify-center"
-                            style={{ backgroundColor: 'var(--portal-soft)', color: 'var(--portal-primary)' }}
-                          >
-                            <StatIcon className="w-4 h-4" />
-                          </span>
-                        </div>
-                        <p className="text-lg md:text-xl font-black" style={{ color: 'var(--portal-text)' }}>{stat.value}</p>
-                        <p className="text-[11px] md:text-xs font-medium truncate" style={{ color: 'var(--portal-muted)' }}>{stat.label}</p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </motion.div>
 
             {/* Doctor Image inside Elegant Geometric Frame (Left in RTL) */}
@@ -709,7 +713,11 @@ export default function PatientPortal({ clinicInfo }) {
             <div className="min-w-0">
               <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>مواعيد اليوم ({DAY_LABELS[currentDayKey]})</p>
               <p className="text-sm font-bold truncate" style={{ color: 'var(--portal-text)' }}>
-                {todayClosed ? 'مغلق اليوم' : `${formatPortalTime12(todayHours.from || todayHours.open)} - ${formatPortalTime12(todayHours.to || todayHours.close)}`}
+                {todayClosed
+                  ? 'مغلق اليوم'
+                  : isQueueMode
+                    ? 'مفتوح اليوم (بالأسبقية)'
+                    : `${formatPortalTime12(todayHours.from || todayHours.open)} - ${formatPortalTime12(todayHours.to || todayHours.close)}`}
               </p>
             </div>
           </div>
@@ -719,8 +727,10 @@ export default function PatientPortal({ clinicInfo }) {
               <Stethoscope className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>مدة الكشف المتوقعة</p>
-              <p className="text-sm font-bold" style={{ color: 'var(--portal-text)' }}>{config?.quickFeeText || `${consultationDuration} دقيقة`}</p>
+              <p className="text-xs font-medium" style={{ color: 'var(--portal-muted)' }}>نظام الدخول</p>
+              <p className="text-sm font-bold" style={{ color: 'var(--portal-text)' }}>
+                {config?.quickFeeText || (isQueueMode ? 'الدخول بأسبقية الحضور' : 'حجز باليوم والوقت')}
+              </p>
             </div>
           </div>
 
@@ -957,7 +967,7 @@ export default function PatientPortal({ clinicInfo }) {
                     : { backgroundColor: 'rgba(239, 68, 68, 0.14)', color: '#dc2626' }}
                 >
                   <span className={`w-2 h-2 rounded-full ${openNow ? 'animate-pulse' : ''}`} style={{ backgroundColor: 'currentColor' }} />
-                  {openNow ? 'مفتوح الآن' : 'مغلق حالياً'}
+                  {isQueueMode ? (todayClosed ? 'مغلق اليوم' : 'مفتوح اليوم (بالأسبقية)') : (openNow ? 'مفتوح الآن' : 'مغلق حالياً')}
                 </span>
               </div>
 
@@ -987,6 +997,10 @@ export default function PatientPortal({ clinicInfo }) {
                       <p className="font-bold text-sm mb-2" style={{ color: 'var(--portal-text)' }}>{DAY_LABELS[key]}</p>
                       {closed ? (
                         <p className="text-xs font-bold text-red-500 py-2">مغلق</p>
+                      ) : isQueueMode ? (
+                        <p className="text-xs font-bold py-2" style={{ color: 'var(--portal-primary)' }}>
+                          مفتوح (بالأسبقية)
+                        </p>
                       ) : (
                         <p className="text-[11px] leading-6 font-semibold" style={{ color: 'var(--portal-muted)' }} dir="rtl">
                           {formatPortalTime12(day.from || day.open)}
@@ -1005,10 +1019,12 @@ export default function PatientPortal({ clinicInfo }) {
               >
                 <div className="flex items-center gap-2 text-sm">
                   <Stethoscope className="w-4 h-4" style={{ color: 'var(--portal-primary)' }} />
-                  <span className="font-bold" style={{ color: 'var(--portal-text)' }}>مدة الكشف التقريبية: {config?.quickFeeText || `${consultationDuration} دقيقة`}</span>
+                  <span className="font-bold" style={{ color: 'var(--portal-text)' }}>
+                    {isQueueMode ? 'نظام الحجز: الدخول بأسبقية الحضور في اليوم المحدد' : `مدة الكشف التقريبية: ${config?.quickFeeText || `${consultationDuration} دقيقة`}`}
+                  </span>
                 </div>
                 <p className="text-xs" style={{ color: 'var(--portal-muted)' }}>
-                  تُعرض المواعيد بصيغة صباحاً / مساءً حسب جدول العيادة.
+                  {isQueueMode ? 'احجز يومك المناسب وسيظهر لك رقم الدور المتوقع.' : 'تُعرض المواعيد بصيغة صباحاً / مساءً حسب جدول العيادة.'}
                 </p>
               </div>
             </div>
@@ -1078,41 +1094,35 @@ export default function PatientPortal({ clinicInfo }) {
                     </div>
                   </div>
                 )}
-                {instagramUrl && (
-                  <a
-                    href={instagramUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="group flex items-center gap-3 p-3 rounded-2xl border transition-all duration-300 hover:scale-[1.02] hover:shadow-lg hover:-translate-y-0.5"
-                    style={{
-                      background: 'linear-gradient(135deg, var(--portal-primary) 0%, var(--portal-primaryDark, var(--portal-primary)) 100%)',
-                      borderColor: 'var(--portal-primary)',
-                    }}
-                  >
-                    <span className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-6">
-                      <InstagramIcon className="w-5 h-5 text-white" />
-                    </span>
-                    <span className="flex-1 min-w-0">
-                      <span className="block font-extrabold text-sm" style={{ color: 'var(--portal-contrast, #fff)' }}>تابعنا على إنستجرام</span>
-                      <span className="block text-[11px] opacity-80 truncate" dir="ltr" style={{ color: 'var(--portal-contrast, #fff)' }}>
-                        {instagramUrl.replace(/^https?:\/\/(www\.)?instagram\.com\//, '@').replace(/\/$/, '')}
-                      </span>
-                    </span>
-                    <ExternalLink className="w-4 h-4 shrink-0 opacity-70 transition-transform duration-300 group-hover:translate-x-1 group-hover:-translate-y-1" style={{ color: 'var(--portal-contrast, #fff)' }} />
-                  </a>
+                {socialCards.length > 0 && (
+                  <div className="pt-2">
+                    <p className="text-xs font-bold mb-2" style={{ color: 'var(--portal-muted)' }}>روابط العيادة والموقع</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {socialCards.map((item) => (
+                        <a
+                          key={item.id}
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="group flex items-center gap-2.5 p-2.5 rounded-2xl border transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md min-w-0"
+                          style={{ backgroundColor: 'var(--portal-bg)', borderColor: 'var(--portal-border)' }}
+                        >
+                          <span
+                            className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm transition-transform group-hover:scale-105"
+                            style={{ background: item.bg }}
+                          >
+                            <item.Icon className="w-5 h-5" />
+                          </span>
+                          <span className="flex-1 min-w-0">
+                            <span className="block font-bold text-xs truncate" style={{ color: 'var(--portal-text)' }}>{item.label}</span>
+                            <span className="block text-[11px] truncate" dir="ltr" style={{ color: 'var(--portal-muted)' }}>{item.handle}</span>
+                          </span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--portal-primary)' }} />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
                 )}
-                <div className="flex flex-wrap gap-3 pt-1">
-                  {mapUrl && (
-                    <a href={mapUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
-                      <ExternalLink className="w-3.5 h-3.5" /> خريطة Google Maps
-                    </a>
-                  )}
-                  {facebookUrl && (
-                    <a href={facebookUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline" style={{ color: 'var(--portal-primary)' }}>
-                      <ExternalLink className="w-3.5 h-3.5" /> Facebook
-                    </a>
-                  )}
-                </div>
               </div>
             </div>
 
@@ -1314,19 +1324,11 @@ export default function PatientPortal({ clinicInfo }) {
         )}
       </AnimatePresence>
 
-      {/* Lightbox */}
-      <AnimatePresence>
-        {lightboxImage && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-black/80 p-4 flex items-center justify-center" onClick={() => setLightboxImage('')}>
-            <motion.div initial={{ scale: 0.96, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.96, opacity: 0 }} className="relative max-w-5xl w-full" onClick={(e) => e.stopPropagation()}>
-              <button onClick={() => setLightboxImage('')} className="absolute -top-10 left-0 text-white/90 hover:text-white flex items-center gap-1 text-sm">
-                <X className="w-4 h-4" /> إغلاق
-              </button>
-              <img src={lightboxImage} alt="معاينة الصورة" className="w-full max-h-[80vh] object-contain rounded-xl bg-black" />
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Interactive Lightbox (Zoom / Pan / Rotate / PDF) */}
+      <InteractiveLightbox
+        item={lightboxImage ? { url: lightboxImage, name: 'صورة من معرض العيادة', type: 'image/jpeg' } : null}
+        onClose={() => setLightboxImage('')}
+      />
     </div>
   );
 }

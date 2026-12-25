@@ -28,6 +28,7 @@ import {
   patientReviewsApi,
   getPublicClinicSummary,
   resolvePublicClinicDoc,
+  uploadMedicalAttachmentToStorage,
   validateDoctorLogin,
   validateAssistantLogin
 } from './firebaseAdapter.js';
@@ -139,6 +140,7 @@ class PatientPortalStorageEngine {
       booking: {
         ...defaults.booking,
         enabled: src.bookingEnabled ?? booking.enabled ?? defaults.booking.enabled ?? true,
+        bookingMode: (src.bookingMode || booking.bookingMode) === 'queue' ? 'queue' : 'slots',
         slotDuration: Number(booking.slotDuration ?? src.bookingSlotDuration ?? defaults.booking.slotDuration) || 30,
         advanceBookingDays: Number(booking.advanceBookingDays ?? src.bookingMaxAdvanceDays ?? defaults.booking.advanceBookingDays) || 30,
         requirePhoneVerification: booking.requirePhoneVerification ?? defaults.booking.requirePhoneVerification,
@@ -146,6 +148,7 @@ class PatientPortalStorageEngine {
         allowWalkins: booking.allowWalkins ?? defaults.booking.allowWalkins,
         confirmationMessage: booking.confirmationMessage || src.bookingConfirmationMessage || defaults.booking.confirmationMessage,
       },
+      bookingMode: (src.bookingMode || booking.bookingMode) === 'queue' ? 'queue' : 'slots',
       appearance: {
         ...defaults.appearance,
         ...appearance,
@@ -155,9 +158,17 @@ class PatientPortalStorageEngine {
         secondaryColor: src.appearanceSecondaryColor || appearance.secondaryColor || src.appearanceAccentColor || appearance.accentColor || '',
         backgroundColor: src.appearanceBackgroundColor || appearance.backgroundColor || '',
         fontFamily: src.appearanceFontFamily || appearance.fontFamily || 'Cairo',
-        logo: src.logoUrl || appearance.logo || clinic.logoUrl || clinic.logo || defaults.appearance.logo,
+        logo: typeof src.logoUrl === 'string'
+          ? src.logoUrl
+          : (typeof appearance.logo === 'string' && appearance.logo
+              ? appearance.logo
+              : (typeof clinic.logoUrl === 'string' ? clinic.logoUrl : (clinic.logo || defaults.appearance.logo))),
       },
-      logoUrl: src.logoUrl || appearance.logo || clinic.logoUrl || clinic.logo || '',
+      logoUrl: typeof src.logoUrl === 'string'
+        ? src.logoUrl
+        : (typeof appearance.logo === 'string' && appearance.logo
+            ? appearance.logo
+            : (typeof clinic.logoUrl === 'string' ? clinic.logoUrl : (clinic.logo || ''))),
       imageSettings: src.imageSettings && typeof src.imageSettings === 'object' ? src.imageSettings : {},
       heroShowStats: src.heroShowStats !== false,
       quickHoursText: src.quickHoursText || '',
@@ -194,6 +205,8 @@ class PatientPortalStorageEngine {
         instagram: contact.instagram || src.contactInstagramUrl || '',
         twitter: contact.twitter || src.contactTwitterUrl || '',
         tiktok: contact.tiktok || src.contactTikTokUrl || '',
+        youtube: contact.youtube || src.contactYouTubeUrl || '',
+        website: contact.website || src.contactWebsiteUrl || '',
       },
       clinicName: clinic.name || this.currentClinic?.name || '',
       clinicId: clinic.id || this.currentClinic?.id || '',
@@ -775,6 +788,89 @@ class PatientPortalStorageEngine {
   }
 
   /**
+   * Queue preview for first-come first-served booking mode.
+   * Returns current active bookings count & next expected queue number (#N).
+   */
+  async getQueuePreview(date) {
+    if (!this.currentClinic || !date) return { count: 0, nextQueueNumber: 1 };
+    const clinicIdStr = String(this.currentClinic.id);
+    const existingAppointments = await appointmentsApi.getByDate(clinicIdStr, date).catch(() => []);
+    const active = (existingAppointments || []).filter((a) => a && a.status !== 'cancelled');
+    return {
+      count: active.length,
+      nextQueueNumber: active.length + 1,
+    };
+  }
+
+  /**
+   * Upload a single medical file (image or PDF) to Firebase Storage when permitted.
+   */
+  async uploadMedicalAttachment(file) {
+    if (!this.currentClinic || !file) return null;
+    return await uploadMedicalAttachmentToStorage(this.currentClinic.id, file);
+  }
+
+  /**
+   * Save patient-uploaded medical attachments (up to 8 images/PDFs) from PatientDashboard.
+   */
+  async addPatientMedicalAttachments(attachments = []) {
+    if (!this.currentClinic) throw new Error('العيادة غير مهيأة بعد');
+    if (!this.currentPatient) throw new Error('يجب تسجيل دخول المريض أولاً');
+    const list = (Array.isArray(attachments) ? attachments : []).filter(Boolean).slice(0, 8);
+    if (list.length === 0) return null;
+
+    const clinicIdStr = String(this.currentClinic.id);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const batches = [];
+    let currentBatch = [];
+    let currentSize = 0;
+
+    for (const att of list) {
+      const val = att.url && /^https?:\/\//i.test(att.url) ? att.url : (att.dataUrl || att.url || '');
+      if (!val) continue;
+      const isHttp = /^https?:\/\//i.test(val);
+      const isPdf = String(att.type || '').toLowerCase().includes('pdf') || /^data:application\/pdf/i.test(val) || /\.pdf$/i.test(att.name || '');
+      const cleanAtt = isHttp
+        ? { name: String(att.name || 'ملف-طبي'), type: isPdf ? 'application/pdf' : String(att.type || 'image/jpeg'), size: Number(att.size || 0), url: val }
+        : { name: String(att.name || 'ملف-طبي'), type: isPdf ? 'application/pdf' : String(att.type || 'image/jpeg'), size: Number(att.size || val.length || 0), dataUrl: val };
+      const sz = isHttp ? 500 : val.length;
+      if (currentBatch.length > 0 && currentSize + sz > 720 * 1024) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentSize = 0;
+      }
+      currentBatch.push(cleanAtt);
+      currentSize += sz;
+    }
+    if (currentBatch.length > 0) batches.push(currentBatch);
+
+    const createdIds = [];
+    for (let i = 0; i < batches.length; i++) {
+      const recordId = `rec_pat_${Date.now()}_${i + 1}_${Math.random().toString(36).slice(2, 6)}`;
+      await medicalRecordsApi.create(recordId, {
+        id: recordId,
+        clinicId: clinicIdStr,
+        clinicName: this.currentClinic.name || '',
+        patientId: this.currentPatient.id,
+        patientName: this.currentPatient.name || '',
+        patientPhone: this.currentPatient.phone || '',
+        type: 'medical_record',
+        status: 'pending',
+        source: 'patient_portal',
+        date: todayIso,
+        diagnosis: `ملفات طبية مرفوعة من المريض (${batches[i].length})`,
+        notes: 'ملفات/صور/PDF مرفوعة من بوابة المريض',
+        details: 'ملفات/صور/PDF مرفوعة من بوابة المريض',
+        attachments: batches[i],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      createdIds.push(recordId);
+    }
+    return createdIds;
+  }
+
+  /**
    * Book an appointment
    * Prevents double-booking with atomic check-and-create
    */
@@ -784,22 +880,41 @@ class PatientPortalStorageEngine {
 
     const clinicIdStr = String(this.currentClinic.id);
     const { date, time, serviceId, doctorId, notes, reason, age, source, attachments } = appointmentData || {};
-    if (!date || !time) throw new Error('يرجى تحديد التاريخ والوقت');
+    const bookingMode = (this.clinicConfig?.bookingMode || this.clinicConfig?.booking?.bookingMode) === 'queue' ? 'queue' : 'slots';
+    if (!date) throw new Error('يرجى تحديد تاريخ الحجز');
 
-    // Verify slot is still available (prevent double booking)
-    const existingAppointments = await appointmentsApi.getByDate(clinicIdStr, date).catch(() => []);
-    const isBooked = (existingAppointments || []).some(a => String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled');
-    if (isBooked) {
-      throw new Error('هذا الموعد تم حجزه للتو. اختر موعداً آخر من فضلك');
+    // Always block closed days (real-time sync with Doctor working hours)
+    const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+    const dayName = dayNames[new Date(`${date}T00:00:00`).getDay()];
+    const dayConfig = (this.clinicConfig?.workingHours || {})[dayName] || {};
+    if (dayConfig.closed === true || dayConfig.enabled === false) {
+      throw new Error('هذا اليوم مغلق (إجازة) حسب جدول العيادة. يرجى اختيار يوم عمل آخر');
     }
 
-    // Check patient doesn't have another appointment at same time
-    const patientAppointments = await appointmentsApi.getByPatientId(this.currentPatient.id).catch(() => []);
-    const patientConflict = (patientAppointments || []).some(a =>
-      a.date === date && String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled'
-    );
-    if (patientConflict) {
-      throw new Error('لديك موعد آخر مسجل في نفس هذا الوقت');
+    if (bookingMode === 'slots' && !time) {
+      throw new Error('يرجى تحديد التاريخ والوقت');
+    }
+
+    // Check existing appointments on this date
+    const existingAppointments = await appointmentsApi.getByDate(clinicIdStr, date).catch(() => []);
+    const activeSameDay = (existingAppointments || []).filter(a => a && a.status !== 'cancelled');
+    const queueNumber = bookingMode === 'queue' ? activeSameDay.length + 1 : null;
+
+    if (bookingMode === 'slots') {
+      // Verify slot is still available (prevent double booking)
+      const isBooked = activeSameDay.some(a => String(a.time || '').slice(0,5) === String(time).slice(0,5));
+      if (isBooked) {
+        throw new Error('هذا الموعد تم حجزه للتو. اختر موعداً آخر من فضلك');
+      }
+
+      // Check patient doesn't have another appointment at same time
+      const patientAppointments = await appointmentsApi.getByPatientId(this.currentPatient.id).catch(() => []);
+      const patientConflict = (patientAppointments || []).some(a =>
+        a.date === date && String(a.time || '').slice(0,5) === String(time).slice(0,5) && a.status !== 'cancelled'
+      );
+      if (patientConflict) {
+        throw new Error('لديك موعد آخر مسجل في نفس هذا الوقت');
+      }
     }
 
     // Ensure the patient record exists in the clinic's patients collection
@@ -821,28 +936,61 @@ class PatientPortalStorageEngine {
       console.warn('ensure patient record failed (non-blocking):', ensureErr);
     }
 
-    // Keep attachments compact (only valid <= 240 KB data URLs or https URLs, max 3)
-    const safeAttachments = Array.isArray(attachments)
+    // Keep up to 8 medical attachments (images or PDFs).
+    // Accept https URLs (from Firebase Storage) or compact data URLs while guarding Firestore's 1 MB doc limit.
+    const rawAttachments = Array.isArray(attachments)
       ? attachments
           .filter((att) => {
             if (!att) return false;
-            const val = typeof att.dataUrl === 'string' ? att.dataUrl : (typeof att.url === 'string' ? att.url : '');
+            const val = typeof att.url === 'string' && /^https?:\/\//i.test(att.url)
+              ? att.url
+              : (typeof att.dataUrl === 'string' ? att.dataUrl : (typeof att.url === 'string' ? att.url : ''));
             if (!val) return false;
             if (/^https?:\/\//i.test(val)) return true;
-            return /^data:(image\/|application\/pdf)/i.test(val) && val.length <= 240 * 1024;
+            return /^data:(image\/|application\/pdf)/i.test(val) && val.length <= 750 * 1024;
           })
-          .slice(0, 3)
+          .slice(0, 8)
           .map((att) => {
-            const val = att.dataUrl || att.url;
+            const val = (typeof att.url === 'string' && /^https?:\/\//i.test(att.url))
+              ? att.url
+              : (att.dataUrl || att.url);
+            const isHttp = /^https?:\/\//i.test(val);
+            const isPdf = String(att.type || '').toLowerCase().includes('pdf')
+              || /^data:application\/pdf/i.test(val)
+              || /\.pdf(\?|$)/i.test(String(att.name || val));
             return {
-              name: String(att.name || 'مرفق طبي'),
-              type: String(att.type || 'image/jpeg'),
-              size: Number(att.size || val.length || 0),
-              dataUrl: val,
-              url: val,
+              name: String(att.name || (isPdf ? 'ملف-طبي.pdf' : 'صورة-طبية.jpg')),
+              type: isPdf ? 'application/pdf' : String(att.type || 'image/jpeg'),
+              size: Number(att.size || (isHttp ? 0 : val.length) || 0),
+              ...(isHttp ? { url: val } : { dataUrl: val, url: val }),
             };
           })
       : [];
+
+    // Guard total inline byte size inside the appointment document itself (<= 750 KB)
+    const INLINE_APT_LIMIT = 750 * 1024;
+    let inlineBytes = 0;
+    const safeAttachments = [];
+    const overflowAttachments = [];
+    rawAttachments.forEach((att) => {
+      if (att.dataUrl) {
+        const approx = att.dataUrl.length * 2; // avoid duplicating large base64 on url + dataUrl
+        if (inlineBytes + approx <= INLINE_APT_LIMIT) {
+          inlineBytes += approx;
+          // Keep only dataUrl to halve Firestore document size
+          safeAttachments.push({
+            name: att.name,
+            type: att.type,
+            size: att.size,
+            dataUrl: att.dataUrl,
+          });
+        } else {
+          overflowAttachments.push(att);
+        }
+      } else {
+        safeAttachments.push(att);
+      }
+    });
 
     // Create appointment with normalized string clinicId
     const appointmentId = `apt-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
@@ -862,7 +1010,9 @@ class PatientPortalStorageEngine {
       doctorId: doctorId || '',
       doctorName: '',
       date,
-      time,
+      time: time || '',
+      bookingMode,
+      ...(queueNumber ? { queueNumber } : {}),
       status: 'pending', // pending, scheduled, confirmed, completed, cancelled, no_show
       notes: notes || '',
       reason: reason || notes || '',
@@ -888,51 +1038,75 @@ class PatientPortalStorageEngine {
 
     await appointmentsApi.create(appointmentId, appointment);
 
-    // Mirror patient-uploaded attachments into medicalRecords so the Doctor Portal
-    // displays them across Appointments, Patients, and Medical Records without bloating
-    // the patient document over Firestore's 1 MB limit.
-    if (safeAttachments.length > 0) {
-      try {
-        const recordId = `rec_att_${appointmentId}`;
-        await medicalRecordsApi.create(recordId, {
-          id: recordId,
-          clinicId: clinicIdStr,
-          clinicName: this.currentClinic.name || '',
-          appointmentId,
-          patientId: this.currentPatient.id,
-          patientName: this.currentPatient.name || '',
-          patientPhone: this.currentPatient.phone || '',
-          type: 'medical_record',
-          status: 'pending',
-          source: 'patient_portal',
-          date,
-          diagnosis: `مرفقات طبية مرفوعة من المريض (${safeAttachments.length})`,
-          notes: appointment.notes || appointment.reason || 'صور/مرفقات مرفوعة أثناء حجز الموعد',
-          details: appointment.notes || appointment.reason || 'صور/مرفقات مرفوعة أثناء حجز الموعد',
-          attachments: safeAttachments,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        });
-      } catch (recErr) {
-        console.warn('medicalRecord attachment mirror skipped (non-blocking):', recErr?.message || recErr);
+    // Mirror patient-uploaded attachments into medicalRecords (chunked safely so every
+    // image or PDF up to 8 files is stored reliably under Firestore's 1 MB document limit).
+    const allUploadedAttachments = [...safeAttachments, ...overflowAttachments];
+    if (allUploadedAttachments.length > 0) {
+      const batches = [];
+      let currentBatch = [];
+      let currentSize = 0;
+      for (const att of allUploadedAttachments) {
+        const cleanAtt = att.dataUrl
+          ? { name: att.name, type: att.type, size: att.size, dataUrl: att.dataUrl }
+          : { name: att.name, type: att.type, size: att.size, url: att.url };
+        const sz = cleanAtt.dataUrl ? cleanAtt.dataUrl.length : 500;
+        if (currentBatch.length > 0 && currentSize + sz > 720 * 1024) {
+          batches.push(currentBatch);
+          currentBatch = [];
+          currentSize = 0;
+        }
+        currentBatch.push(cleanAtt);
+        currentSize += sz;
+      }
+      if (currentBatch.length > 0) batches.push(currentBatch);
+
+      for (let idx = 0; idx < batches.length; idx++) {
+        try {
+          const recordId = idx === 0 ? `rec_att_${appointmentId}` : `rec_att_${appointmentId}_${idx + 1}`;
+          await medicalRecordsApi.create(recordId, {
+            id: recordId,
+            clinicId: clinicIdStr,
+            clinicName: this.currentClinic.name || '',
+            appointmentId,
+            patientId: this.currentPatient.id,
+            patientName: this.currentPatient.name || '',
+            patientPhone: this.currentPatient.phone || '',
+            type: 'medical_record',
+            status: 'pending',
+            source: 'patient_portal',
+            date,
+            diagnosis: `مرفقات طبية مرفوعة من المريض (${batches[idx].length})`,
+            notes: appointment.notes || appointment.reason || 'صور/ملفات PDF مرفوعة أثناء حجز الموعد',
+            details: appointment.notes || appointment.reason || 'صور/ملفات PDF مرفوعة أثناء حجز الموعد',
+            attachments: batches[idx],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+        } catch (recErr) {
+          console.warn('medicalRecord attachment mirror skipped (non-blocking):', recErr?.message || recErr);
+        }
       }
     }
 
     // Push instant real-time notification into Doctor Portal's bell / secretary feed
     try {
       const notifId = `cli_notif_apt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const scheduleLabel = bookingMode === 'queue'
+        ? `${appointment.date} • دور متوقع #${queueNumber}`
+        : `${appointment.date} الساعة ${appointment.time}`;
       await clinicNotificationsApi.create(notifId, {
         id: notifId,
         clinicId: clinicIdStr,
         type: 'appointment',
         source: 'patient',
         title: `حجز أونلاين جديد — ${appointment.patientName || 'مريض'}`,
-        message: `${appointment.date} الساعة ${appointment.time}${appointment.serviceName ? ` • ${appointment.serviceName}` : ''}${appointment.patientPhone ? ` • ${appointment.patientPhone}` : ''}`,
+        message: `${scheduleLabel}${appointment.serviceName ? ` • ${appointment.serviceName}` : ''}${appointment.patientPhone ? ` • ${appointment.patientPhone}` : ''}`,
         appointmentId,
         patientName: appointment.patientName || '',
         patientPhone: appointment.patientPhone || '',
         date: appointment.date,
         time: appointment.time,
+        ...(queueNumber ? { queueNumber, bookingMode: 'queue' } : {}),
         unread: true,
         // The matching pushRequests document owns background delivery.
         silent: true,
@@ -947,10 +1121,13 @@ class PatientPortalStorageEngine {
     // the Doctor Portal is closed. Cloud Functions fan this out to FCM tokens.
     try {
       const pushId = `push_apt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const pushScheduleLabel = bookingMode === 'queue'
+        ? `${appointment.date} • دور متوقع #${queueNumber}`
+        : `${appointment.date} الساعة ${appointment.time}`;
       await setDocument('pushRequests', pushId, {
         id: pushId,
         title: `حجز أونلاين جديد — ${appointment.patientName || 'مريض'}`,
-        body: `${appointment.date} الساعة ${appointment.time}${appointment.serviceName ? ` • ${appointment.serviceName}` : ''}${appointment.patientPhone ? ` • ${appointment.patientPhone}` : ''}`,
+        body: `${pushScheduleLabel}${appointment.serviceName ? ` • ${appointment.serviceName}` : ''}${appointment.patientPhone ? ` • ${appointment.patientPhone}` : ''}`,
         url: '/appointments',
         audience: 'clinic',
         role: 'doctor',

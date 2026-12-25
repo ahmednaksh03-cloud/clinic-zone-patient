@@ -481,10 +481,50 @@ html[data-theme] .card-surface {
 html[data-theme] .glass-input,
 html[data-theme] input.glass-input,
 html[data-theme] textarea.glass-input,
-html[data-theme] select.glass-input {
-  background-color: var(--portal-surface) !important;
+html[data-theme] select.glass-input,
+html[data-theme] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]),
+html[data-theme] select,
+html[data-theme] textarea {
+  width: 100%;
+  border: 1.5px solid #cbd5e1 !important;
+  background-color: #f8fafc !important;
   color: var(--portal-text) !important;
-  border-color: var(--portal-border) !important;
+  border-radius: 0.75rem !important;
+  padding: 0.65rem 0.9rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+html[data-theme] .glass-input::placeholder,
+html[data-theme] input::placeholder,
+html[data-theme] textarea::placeholder {
+  color: #64748b !important;
+  opacity: 0.9;
+}
+
+html[data-theme] .glass-input:focus,
+html[data-theme] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]):focus,
+html[data-theme] select:focus,
+html[data-theme] textarea:focus {
+  border-color: var(--portal-primary) !important;
+  background-color: var(--portal-surface) !important;
+  box-shadow: 0 0 0 3px var(--portal-primaryGlow, rgba(5, 150, 105, 0.2)) !important;
+  outline: none !important;
+}
+
+html.theme-dark .glass-input,
+html.theme-dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]),
+html.theme-dark select,
+html.theme-dark textarea {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border: 1.5px solid var(--portal-border) !important;
+  color: var(--portal-text) !important;
+}
+
+html.theme-dark .glass-input::placeholder,
+html.theme-dark input::placeholder,
+html.theme-dark textarea::placeholder {
+  color: var(--portal-muted) !important;
+  opacity: 0.85;
 }
 
 html[data-theme] [class*="text-gray-900"],
@@ -576,9 +616,15 @@ html[data-theme] .btn-secondary {
   html,
   body,
   #root {
-    background: #0a0a0c !important;
-    color-scheme: dark;
+    background: var(--portal-bg) !important;
+    color: var(--portal-text) !important;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  header.portal-mobile-header {
+    background-color: var(--portal-surface) !important;
+    border-bottom: 1.5px solid var(--portal-border) !important;
+    color: var(--portal-text) !important;
   }
 
   [class*="backdrop-blur"],
@@ -588,9 +634,9 @@ html[data-theme] .btn-secondary {
   .glass-card {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
-    background-color: #121216 !important;
+    background-color: var(--portal-surface) !important;
     background-image: none !important;
-    border-color: #d4af37 !important;
+    border-color: var(--portal-border) !important;
     box-shadow: none !important;
   }
 
