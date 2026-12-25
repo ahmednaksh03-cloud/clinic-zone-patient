@@ -110,7 +110,7 @@ const ar = {
   'dash.signature': 'توقيع الاعتماد',
 };
 
-const en: Record<string, string> = {
+const en = {
   'common.save': 'Save',
   'common.close': 'Close',
   'common.cancel': 'Cancel',
