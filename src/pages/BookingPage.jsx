@@ -25,7 +25,6 @@ import useClinicAttachmentPlan from '../hooks/useClinicAttachmentPlan';
 import {
   canUploadFile,
   getAttachmentPolicy,
-  PLAN_LIMIT_MESSAGE_AR,
 } from '../config/pricing';
 import { applyPortalTheme } from '../utils/portalTheme';
 import { formatWhatsAppUrl } from '../utils/whatsapp';
@@ -702,15 +701,19 @@ export default function BookingPage({ clinicInfo }) {
                     <span className="text-xs font-bold text-primary-600">{patientData.attachments.length} / {attachmentPolicy.maxFiles}</span>
                   </div>
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">
-                    {attachmentPolicy.allowPdf
+                    {attachmentPolicy.allowImages && attachmentPolicy.allowPdf
                       ? `رفع ملفات طبية (صور أو PDF — حتى ${attachmentPolicy.maxFiles} ملفات)`
-                      : `رفع صور طبية فقط (حتى ${attachmentPolicy.maxFiles} صور • لا تدعم باقة العيادة ملفات PDF)`}
+                      : attachmentPolicy.allowImages
+                        ? `رفع صور طبية فقط (حتى ${attachmentPolicy.maxFiles} صور)`
+                        : attachmentPolicy.allowPdf
+                          ? `رفع تقارير PDF (حتى ${attachmentPolicy.maxFiles} ملفات)`
+                          : 'لا توجد ملفات متاحة للإرفاق حالياً'}
                   </p>
                   <div className="flex flex-col gap-2">
                     <input
                       id="booking-attachments-input"
                       type="file"
-                      accept={attachmentPolicy.allowPdf ? 'image/*,application/pdf,.pdf' : 'image/*'}
+                      accept={attachmentPolicy.allowImages && attachmentPolicy.allowPdf ? 'image/*,application/pdf,.pdf' : attachmentPolicy.allowImages ? 'image/*' : 'application/pdf,.pdf'}
                       multiple
                       className="hidden"
                       ref={attachmentsRef}
@@ -720,7 +723,7 @@ export default function BookingPage({ clinicInfo }) {
                         if (selectedFiles.length === 0) return;
                         const remaining = attachmentPolicy.maxFiles - (patientData.attachments?.length || 0);
                         if (remaining <= 0) {
-                          setError(PLAN_LIMIT_MESSAGE_AR.max_files(attachmentPolicy.maxFiles));
+                          setError("يرجى اختيار عدد الملفات المعروض في صندوق المرفقات.");
                           return;
                         }
                         setUploadingFiles(true);
@@ -731,7 +734,7 @@ export default function BookingPage({ clinicInfo }) {
                           for (const f of toProcess) {
                             const check = canUploadFile(f, activePlan);
                             if (!check.ok) {
-                              throw new Error(PLAN_LIMIT_MESSAGE_AR[check.reason] || PLAN_LIMIT_MESSAGE_AR.type_not_allowed);
+                              throw new Error("يرجى اختيار ملفات ضمن الأنواع والأعداد المعروضة.");
                             }
                             const item = await processMedicalFile(f);
                             processed.push(item);
@@ -744,7 +747,7 @@ export default function BookingPage({ clinicInfo }) {
                           }));
                           setError('');
                           if (selectedFiles.length > remaining) {
-                            setError(PLAN_LIMIT_MESSAGE_AR.max_files(attachmentPolicy.maxFiles));
+                            setError("يرجى اختيار عدد الملفات المعروض في صندوق المرفقات.");
                           }
                         } catch (fileErr) {
                           setError(fileErr?.message || 'تعذر معالجة الملف المرفق');
