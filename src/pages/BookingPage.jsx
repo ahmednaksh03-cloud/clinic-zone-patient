@@ -23,6 +23,7 @@ import {
 import { storageEngine } from '../cloud-storage/storageEngine';
 import { applyPortalTheme } from '../utils/portalTheme';
 import { formatWhatsAppUrl } from '../utils/whatsapp';
+import QueueTicket from '../components/QueueTicket';
 import InteractiveLightbox from '../components/InteractiveLightbox';
 
 // Reliable async Canvas image compression for optional medical attachments (images <= 80 KB)
@@ -228,6 +229,8 @@ export default function BookingPage({ clinicInfo }) {
   const workingHours = config?.workingHours || {};
   const bookingMode = (config?.bookingMode || config?.booking?.bookingMode) === 'queue' ? 'queue' : 'slots';
   const isQueueMode = bookingMode === 'queue';
+  const selectedDayHours = selectedDate ? workingHours[DAY_NAMES[parseApiDate(selectedDate).getDay()]] || {} : {};
+  const selectedHours = { open: selectedDayHours.open || selectedDayHours.from || '09:00', close: selectedDayHours.close || selectedDayHours.to || '17:00' };
   const slotDuration = Number(config?.booking?.slotDuration || config?.bookingSlotDuration || 30) || 30;
   const maxAdvanceDays = Number(config?.booking?.advanceBookingDays || config?.bookingMaxAdvanceDays || 30) || 30;
   const bookingEnabled = config?.booking?.enabled ?? config?.bookingEnabled ?? true;
@@ -883,6 +886,11 @@ export default function BookingPage({ clinicInfo }) {
               <h2 className="text-2xl font-bold mb-2">تم استلام طلب الحجز بنجاح</h2>
               <p className="text-gray-600 dark:text-gray-400 mb-6">تم حفظ الموعد في نظام العيادة بحالة "قيد الانتظار" وسيتم التواصل معك للتأكيد.</p>
 
+              {successAppointment.bookingMode === 'queue' && successAppointment.queueNumber && (
+                <QueueTicket appointment={successAppointment} clinicName={successAppointment.clinicName || clinicName}
+                  doctorName={successAppointment.doctorName || config?.doctorName || clinicInfo?.ownerName}
+                  dateLabel={fmtDateAr(successAppointment.date)} hours={successAppointment.workingHours || selectedHours} />
+              )}
               <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/40 p-5 text-right mb-6 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm text-gray-500 flex items-center gap-2 shrink-0"><Hash className="w-4 h-4" /> رقم مرجعي</span>
@@ -896,7 +904,7 @@ export default function BookingPage({ clinicInfo }) {
                   <span className="text-sm text-gray-500">{successAppointment.bookingMode === 'queue' || successAppointment.queueNumber ? 'رقم الدور (بالأسبقية)' : 'الوقت'}</span>
                   <span className="font-bold">
                     {successAppointment.bookingMode === 'queue' || successAppointment.queueNumber
-                      ? `#${successAppointment.queueNumber || 1} — الدخول بأسبقية الحضور`
+                      ? `#${successAppointment.queueNumber} — الدخول بأسبقية الحضور`
                       : fmtTimeAr(successAppointment.time)}
                   </span>
                 </div>
@@ -915,7 +923,7 @@ export default function BookingPage({ clinicInfo }) {
                   const rawWa = String(config?.contact?.whatsapp || config?.contact?.phone || clinicInfo?.phone || '');
                   if (!rawWa.trim()) return null;
                   const timeOrQueue = successAppointment.bookingMode === 'queue' || successAppointment.queueNumber
-                    ? `رقم الدور (بالأسبقية): #${successAppointment.queueNumber || 1}`
+                    ? `رقم الدور (بالأسبقية): #${successAppointment.queueNumber}`
                     : `الوقت: ${fmtTimeAr(successAppointment.time)}`;
                   const waText = `مرحباً، تم إرسال طلب حجز أونلاين:\nالاسم: ${successAppointment.patientName}\nالهاتف: ${successAppointment.patientPhone}\nالتاريخ: ${successAppointment.date}\n${timeOrQueue}\nرقم مرجعي: ${successAppointment.id}`;
                   const waHref = formatWhatsAppUrl(rawWa, waText);

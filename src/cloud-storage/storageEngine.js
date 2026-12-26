@@ -1,3 +1,4 @@
+import { createQueuedAppointment } from './queueBooking';
 import {
   initializeFirebase,
   ensureAnonymousAuth,
@@ -898,7 +899,7 @@ class PatientPortalStorageEngine {
     // Check existing appointments on this date
     const existingAppointments = await appointmentsApi.getByDate(clinicIdStr, date).catch(() => []);
     const activeSameDay = (existingAppointments || []).filter(a => a && a.status !== 'cancelled');
-    const queueNumber = bookingMode === 'queue' ? activeSameDay.length + 1 : null;
+    let queueNumber = null;
 
     if (bookingMode === 'slots') {
       // Verify slot is still available (prevent double booking)
@@ -1008,7 +1009,8 @@ class PatientPortalStorageEngine {
       type: 'consultation',
       price: '',
       doctorId: doctorId || '',
-      doctorName: '',
+      doctorName: this.clinicConfig?.doctorName || this.currentClinic?.doctorName || this.currentClinic?.ownerName || '',
+      ...(bookingMode === 'queue' ? { workingHours: { open: dayConfig.open || dayConfig.from || '09:00', close: dayConfig.close || dayConfig.to || '17:00' } } : {}),
       date,
       time: time || '',
       bookingMode,
@@ -1036,7 +1038,13 @@ class PatientPortalStorageEngine {
       if (doctor) appointment.doctorName = doctor.name || '';
     }
 
-    await appointmentsApi.create(appointmentId, appointment);
+    if (bookingMode === 'queue') {
+      const saved = await createQueuedAppointment(appointment);
+      Object.assign(appointment, saved);
+      queueNumber = saved.queueNumber;
+    } else {
+      await appointmentsApi.create(appointmentId, appointment);
+    }
 
     // Mirror patient-uploaded attachments into medicalRecords (chunked safely so every
     // image or PDF up to 8 files is stored reliably under Firestore's 1 MB document limit).
