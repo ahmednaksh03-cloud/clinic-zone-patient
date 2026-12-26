@@ -1,4 +1,3 @@
-import { notifyNtfy } from '../utils/notifyNtfy';
 import { createQueuedAppointment } from './queueBooking';
 import {
   initializeFirebase,
@@ -315,6 +314,11 @@ class PatientPortalStorageEngine {
             specialty: resolved.rawDoc.specialty || '',
             logoUrl: resolved.rawDoc.logoUrl || '',
             settings: resolved.rawDoc.settings || {},
+            planId: resolved.rawDoc.planId || '',
+            planKey: resolved.rawDoc.planKey || '',
+            subscriptionPlan: resolved.rawDoc.subscriptionPlan || '',
+            package: resolved.rawDoc.package || '',
+            plan: resolved.rawDoc.plan || '',
           }
         : null;
 
@@ -1043,7 +1047,6 @@ class PatientPortalStorageEngine {
       const saved = await createQueuedAppointment(appointment);
       Object.assign(appointment, saved);
       queueNumber = saved.queueNumber;
-      void notifyNtfy(getFirestoreInstance(), 'booking', clinicIdStr);
     } else {
       await appointmentsApi.create(appointmentId, appointment);
     }

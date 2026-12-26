@@ -21,6 +21,12 @@ import {
   Image,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
+import useClinicAttachmentPlan from '../hooks/useClinicAttachmentPlan';
+import {
+  canUploadFile,
+  getAttachmentPolicy,
+  PLAN_LIMIT_MESSAGE_AR,
+} from '../config/pricing';
 import { applyPortalTheme } from '../utils/portalTheme';
 import { formatWhatsAppUrl } from '../utils/whatsapp';
 import QueueTicket from '../components/QueueTicket';
@@ -28,7 +34,6 @@ import InteractiveLightbox from '../components/InteractiveLightbox';
 
 // Reliable async Canvas image compression for optional medical attachments (images <= 80 KB)
 // PDFs try Firebase Storage first, then fall back to compact inline dataUrl (<= 650 KB)
-const MAX_ATTACHMENTS = 8;
 const MAX_WIDTH = 800;
 const MAX_HEIGHT = 800;
 const MAX_DATA_URL_BYTES = 80 * 1024;
@@ -184,6 +189,8 @@ export default function BookingPage({ clinicInfo }) {
   const [previewAttachment, setPreviewAttachment] = useState(null);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const attachmentsRef = useRef(null);
+  const activePlan = useClinicAttachmentPlan();
+  const attachmentPolicy = getAttachmentPolicy(activePlan);
 
   useEffect(() => {
     let mounted = true;
@@ -692,16 +699,18 @@ export default function BookingPage({ clinicInfo }) {
                 <div className="card-surface p-5 bg-primary-50/50 dark:bg-primary-900/10 border-primary-100 dark:border-primary-900/30">
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <h3 className="font-semibold">الملفات الطبية المرفقة</h3>
-                    <span className="text-xs font-bold text-primary-600">{patientData.attachments.length} / {MAX_ATTACHMENTS}</span>
+                    <span className="text-xs font-bold text-primary-600">{patientData.attachments.length} / {attachmentPolicy.maxFiles}</span>
                   </div>
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">
-                    رفع ملفات طبية (صور أو PDF — حتى 8 ملفات)
+                    {attachmentPolicy.allowPdf
+                      ? `رفع ملفات طبية (صور أو PDF — حتى ${attachmentPolicy.maxFiles} ملفات)`
+                      : `رفع صور طبية فقط (حتى ${attachmentPolicy.maxFiles} صور • لا تدعم باقة العيادة ملفات PDF)`}
                   </p>
                   <div className="flex flex-col gap-2">
                     <input
                       id="booking-attachments-input"
                       type="file"
-                      accept="image/*,application/pdf,.pdf"
+                      accept={attachmentPolicy.allowPdf ? 'image/*,application/pdf,.pdf' : 'image/*'}
                       multiple
                       className="hidden"
                       ref={attachmentsRef}
@@ -709,9 +718,9 @@ export default function BookingPage({ clinicInfo }) {
                         const selectedFiles = Array.from(e.target.files || []);
                         e.target.value = '';
                         if (selectedFiles.length === 0) return;
-                        const remaining = MAX_ATTACHMENTS - (patientData.attachments?.length || 0);
+                        const remaining = attachmentPolicy.maxFiles - (patientData.attachments?.length || 0);
                         if (remaining <= 0) {
-                          setError(`الحد الأقصى ${MAX_ATTACHMENTS} ملفات مرفقة للحجز الواحد`);
+                          setError(PLAN_LIMIT_MESSAGE_AR.max_files(attachmentPolicy.maxFiles));
                           return;
                         }
                         setUploadingFiles(true);
@@ -720,6 +729,10 @@ export default function BookingPage({ clinicInfo }) {
                           const processed = [];
                           const keptFiles = [];
                           for (const f of toProcess) {
+                            const check = canUploadFile(f, activePlan);
+                            if (!check.ok) {
+                              throw new Error(PLAN_LIMIT_MESSAGE_AR[check.reason] || PLAN_LIMIT_MESSAGE_AR.type_not_allowed);
+                            }
                             const item = await processMedicalFile(f);
                             processed.push(item);
                             keptFiles.push(f);
@@ -730,6 +743,9 @@ export default function BookingPage({ clinicInfo }) {
                             attachmentFiles: [...(p.attachmentFiles || []), ...keptFiles],
                           }));
                           setError('');
+                          if (selectedFiles.length > remaining) {
+                            setError(PLAN_LIMIT_MESSAGE_AR.max_files(attachmentPolicy.maxFiles));
+                          }
                         } catch (fileErr) {
                           setError(fileErr?.message || 'تعذر معالجة الملف المرفق');
                         } finally {
@@ -739,7 +755,7 @@ export default function BookingPage({ clinicInfo }) {
                     />
                     <label htmlFor="booking-attachments-input" className="btn-secondary px-4 py-2.5 rounded-xl text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
                       {uploadingFiles ? <Loader2 className="w-4 h-4 animate-spin" /> : <Image className="w-4 h-4" />}
-                      {uploadingFiles ? 'جارٍ معالجة الملفات...' : 'رفع ملفات طبية (صور أو PDF — حتى 8 ملفات)'}
+                      {uploadingFiles ? 'جارٍ معالجة الملفات...' : (attachmentPolicy.allowPdf ? `رفع صور أو PDF (حتى ${attachmentPolicy.maxFiles} ملفات)` : `رفع صور فقط (حتى ${attachmentPolicy.maxFiles} صور)`)}
                     </label>
                     {patientData.attachments.length > 0 && (
                       <div className="grid grid-cols-1 gap-2 mt-1">
@@ -792,7 +808,7 @@ export default function BookingPage({ clinicInfo }) {
                     )}
                     {patientData.attachments.length > 0 && (
                       <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                        تم تجهيز {patientData.attachments.length} / {MAX_ATTACHMENTS} ملفات مرفقة للطبيب ✓
+                        تم تجهيز {patientData.attachments.length} / {attachmentPolicy.maxFiles} ملفات مرفقة للطبيب ✓
                       </p>
                     )}
                   </div>

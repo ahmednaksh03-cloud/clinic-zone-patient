@@ -21,12 +21,16 @@ import {
   Printer,
   Share2,
   Upload,
+  Paperclip,
+  Download,
 } from 'lucide-react';
 import { storageEngine } from '../cloud-storage/storageEngine';
+import useClinicAttachmentPlan from '../hooks/useClinicAttachmentPlan';
+import { canUploadFile, getAttachmentPolicy, PLAN_LIMIT_MESSAGE_AR } from '../config/pricing';
 import { applyPortalTheme } from '../utils/portalTheme';
-import InteractiveLightbox from '../components/InteractiveLightbox';
+import InteractiveLightbox, { triggerAttachmentDownload } from '../components/InteractiveLightbox';
 
-const MAX_DASHBOARD_FILES = 8;
+
 
 const readDashboardFileAsDataUrl = (file) =>
   new Promise((resolve, reject) => {
@@ -199,6 +203,8 @@ function shareMedicalRecord(record) {
 }
 
 export default function PatientDashboard({ clinicInfo }) {
+  const activePlan = useClinicAttachmentPlan();
+  const attachmentPolicy = getAttachmentPolicy(activePlan);
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('appointments');
   const [patient, setPatient] = useState(null);
@@ -220,14 +226,21 @@ export default function PatientDashboard({ clinicInfo }) {
     if (!selected.length) return;
     setError('');
     setUploadSuccessMsg('');
-    if (selected.length > MAX_DASHBOARD_FILES) {
-      setError(`يمكنك رفع حتى ${MAX_DASHBOARD_FILES} ملفات في المرة الواحدة`);
+    if (selected.length > attachmentPolicy.maxFiles) {
+      setError(PLAN_LIMIT_MESSAGE_AR.max_files(attachmentPolicy.maxFiles));
       return;
+    }
+    for (const file of selected) {
+      const check = canUploadFile(file, activePlan);
+      if (!check.ok) {
+        setError(PLAN_LIMIT_MESSAGE_AR[check.reason] || PLAN_LIMIT_MESSAGE_AR.type_not_allowed);
+        return;
+      }
     }
     setUploadingFiles(true);
     try {
       const processed = [];
-      for (const file of selected.slice(0, MAX_DASHBOARD_FILES)) {
+      for (const file of selected) {
         const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
         if (isPdf) {
           const uploaded = await storageEngine.uploadMedicalAttachment(file).catch(() => null);
@@ -588,7 +601,7 @@ export default function PatientDashboard({ clinicInfo }) {
                 <div>
                   <h3 className="font-bold text-sm sm:text-base">الملفات الطبية المرفقة</h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    رفع ملفات طبية (صور أو PDF — حتى 8 ملفات) ليطّلع عليها الطبيب في ملفك
+                    رفع ملفات طبية ({attachmentPolicy.allowPdf ? "صور أو PDF" : "صور فقط"} — حتى {attachmentPolicy.maxFiles} ملفات) ليطّلع عليها الطبيب في ملفك
                   </p>
                   {uploadSuccessMsg && (
                     <p className="text-xs text-emerald-600 font-bold mt-1">{uploadSuccessMsg}</p>
@@ -598,7 +611,7 @@ export default function PatientDashboard({ clinicInfo }) {
                   <input
                     id="dashboard-attachments-input"
                     type="file"
-                    accept="image/*,application/pdf,.pdf"
+                    accept={attachmentPolicy.allowPdf ? "image/*,application/pdf,.pdf" : "image/*"}
                     multiple
                     className="hidden"
                     onChange={handleUploadMedicalFiles}
@@ -608,7 +621,7 @@ export default function PatientDashboard({ clinicInfo }) {
                     className="btn-primary px-4 py-2.5 text-xs sm:text-sm inline-flex items-center gap-2 cursor-pointer"
                   >
                     {uploadingFiles ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                    {uploadingFiles ? 'جارٍ الرفع...' : 'رفع ملفات طبية (صور أو PDF — حتى 8 ملفات)'}
+                    {uploadingFiles ? 'جارٍ الرفع...' : `رفع ملفات طبية (${attachmentPolicy.allowPdf ? 'صور أو PDF' : 'صور فقط'} — حتى ${attachmentPolicy.maxFiles} ملفات)`}
                   </label>
                 </div>
               </div>
@@ -733,6 +746,51 @@ export default function PatientDashboard({ clinicInfo }) {
                         </div>
                       )}
                       {rx.notes && <p className="text-sm text-gray-600 dark:text-gray-400 mt-3"><span className="text-gray-500">ملاحظات:</span> {rx.notes}</p>}
+                      {(rx.details || rx.instructions) && (
+                        <p className="text-sm text-gray-600 dark:text-gray-400 mt-2"><span className="text-gray-500">تفاصيل الطبيب:</span> {rx.details || rx.instructions}</p>
+                      )}
+                      {Array.isArray(rx.attachments) && rx.attachments.length > 0 && (
+                        <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+                          <p className="text-xs font-bold text-primary-600 mb-2 flex items-center gap-1.5">
+                            <Paperclip className="w-3.5 h-3.5" /> مرفقات الروشتة (أشعة / تقرير PDF) — {rx.attachments.length}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {rx.attachments.map((att, idx) => {
+                              const src = att?.dataUrl || att?.url || '';
+                              if (!src) return null;
+                              const isPdf = String(att?.type || '').toLowerCase().includes('pdf') || /^data:application\/pdf/i.test(src) || /\.pdf(?:[?#]|$)/i.test(String(att?.name || src));
+                              return (
+                                <div key={idx} className="inline-flex items-center gap-1.5 p-1.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+                                  <button
+                                    type="button"
+                                    onClick={() => setLightboxItem(att)}
+                                    className="inline-flex items-center gap-2 cursor-pointer"
+                                    title={`معاينة ${att?.name || 'مرفق الروشتة'}`}
+                                  >
+                                    {isPdf ? (
+                                      <div className="w-10 h-10 rounded-lg bg-red-500/15 text-red-500 flex flex-col items-center justify-center shrink-0">
+                                        <FileText className="w-4 h-4" />
+                                        <span className="text-[8px] font-black">PDF</span>
+                                      </div>
+                                    ) : (
+                                      <img src={src} alt={att?.name || 'مرفق'} className="w-10 h-10 rounded-lg object-cover shrink-0" />
+                                    )}
+                                    <span className="text-xs px-1 max-w-[140px] truncate">{att?.name || `مرفق ${idx + 1}`}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerAttachmentDownload({ ...att, isPdf })}
+                                    className="p-1.5 rounded-lg bg-primary-500/15 text-primary-600 hover:bg-primary-500/25 shrink-0"
+                                    title={`تحميل ${att?.name || 'المرفق'}`}
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
