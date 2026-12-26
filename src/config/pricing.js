@@ -15,9 +15,9 @@ export const DEFAULT_SUBSCRIPTION_PLANS = [
 export const getAttachmentPolicy = (plan) => {
   const a = plan?.attachments || {};
   return {
-    allowImages: a.allowImages !== false,
+    allowImages: !!plan && a.allowImages !== false,
     allowPdf: !!a.allowPdf,
-    maxFiles: Number(a.maxFiles ?? plan?.maxAttachments ?? 3),
+    maxFiles: plan ? Math.max(0, Math.floor(Number(a.maxFiles ?? plan.maxAttachments ?? 0) || 0)) : 0,
     allowExtraStorage: !!a.allowExtraStorage,
   };
 };
@@ -42,32 +42,41 @@ export const PLAN_LIMIT_MESSAGE_AR = {
 };
 
 export const getPlanByKey = (plans, key) => {
-  const k = String(key || '').toLowerCase();
-  return (plans || []).find(p => String(p.key || p.id || '').toLowerCase() === k) || null;
+  const normalized = String(key ?? '').trim().toLowerCase();
+  if (!normalized) return null;
+  return (Array.isArray(plans) ? plans : []).find(plan =>
+    [plan?.id, plan?.key, plan?.name, plan?.label].some(value =>
+      String(value ?? '').trim().toLowerCase() === normalized
+    )
+  ) || null;
 };
 
 export const resolvePlanForClinic = (plans, clinicOrSubscription) => {
-  const src = clinicOrSubscription || {};
-  const clinic = src.clinic || src;
-  const sub = src.subscription || src;
-  const raw = String(
-    clinic.planId || clinic.planKey || clinic.subscriptionPlan || clinic.package || clinic.plan ||
-    sub.planCode || sub.planId || sub.package || ''
-  ).trim().toLowerCase();
-  const list = Array.isArray(plans) && plans.length ? plans : DEFAULT_SUBSCRIPTION_PLANS;
-  const find = (key) => (list || []).find((p) => {
-    const pid = String(p.id || p.key || '').toLowerCase();
-    const name = String(p.name || p.label || '').toLowerCase();
-    return pid === key || name === key || name.startsWith(`${key} (`);
-  });
-  const direct = find(raw);
-  if (direct) return direct;
-  // Legacy billing-cycle names mapped to the equivalent tier
-  if (raw.includes('year') || raw.includes('annual') || raw.includes('سنوي')) {
-    return getPlanByKey(list, 'pro') || find('pro') || list[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+  const source = clinicOrSubscription || {};
+  const clinic = source.clinic || source;
+  const subscription = source.subscription || clinic.subscription || {};
+  // Resolve identifiers against the live collection. A missing plan must not
+  // silently inherit another plan's limits or a locally seeded default.
+  const candidates = [
+    clinic.planId, clinic.planKey, clinic.subscriptionPlan, clinic.planName,
+    clinic.plan, clinic.package, subscription.planId, subscription.planKey,
+    subscription.planCode, subscription.planName, subscription.package
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const plan = getPlanByKey(plans, candidate);
+    if (plan) return plan;
   }
-  if (raw.includes('half') || raw.includes('semi') || raw.includes('6') || raw.includes('نصف')) {
-    return getPlanByKey(list, 'plus') || find('plus') || list[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+  // Older clinic records stored only the billing period. Preserve the
+  // historical tier mapping only when no other plan identifier is present.
+  const identifiers = candidates.filter(value => typeof value === 'string' && value.trim());
+  const legacyTier = value => ({
+    monthly: 'starter', 'شهري': 'starter',
+    halfyear: 'plus', semiannual: 'plus', semi_annual: 'plus', '6 أشهر': 'plus',
+    yearly: 'pro', annual: 'pro', 'سنوي': 'pro'
+  })[value.trim().toLowerCase()];
+  if (identifiers.length && identifiers.every(value => legacyTier(value))) {
+    return getPlanByKey(plans, legacyTier(identifiers[0]));
   }
-  return getPlanByKey(list, 'starter') || find('starter') || list[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+  return null;
 };
