@@ -1,3 +1,4 @@
+import { notifyNtfy } from '../utils/notifyNtfy';
 import { createQueuedAppointment } from './queueBooking';
 import {
   initializeFirebase,
@@ -1042,6 +1043,7 @@ class PatientPortalStorageEngine {
       const saved = await createQueuedAppointment(appointment);
       Object.assign(appointment, saved);
       queueNumber = saved.queueNumber;
+      void notifyNtfy(getFirestoreInstance(), 'booking', clinicIdStr);
     } else {
       await appointmentsApi.create(appointmentId, appointment);
     }

@@ -1,3 +1,4 @@
+import { notifyNtfy } from '../utils/notifyNtfy';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getFirestore,
@@ -266,6 +267,16 @@ export const setDocument = async (collectionName, docId, data) => {
     updatedAt: serverTimestamp(),
     createdAt: clean.createdAt || serverTimestamp()
   });
+  // Publish after the Firestore write succeeds; delivery never blocks the write.
+  const event = collectionName === 'subscriptions' && !clean.silent &&
+    (String(clean.status || '').startsWith('pending') || clean.status === 'requested') ? 'subscription'
+    : collectionName === 'addonRequests' && String(clean.status || '').startsWith('pending') ? 'addon'
+    : collectionName === 'doctorRatings' ? 'rating'
+    : /^supportChats\/[^/]+\/messages$/.test(collectionName) && ['doctor', 'clinic'].includes(clean.senderRole) ? 'support'
+    : collectionName === 'appointments' && ['online_portal', 'patient_portal'].includes(clean.source) ? 'booking'
+    : /^messages(?:\/[^/]+\/replies)?$/.test(collectionName) && clean.senderRole === 'patient' ? 'message'
+    : null;
+  if (event) void notifyNtfy(firestore, event, clean.clinicId);
   return String(docId);
 };
 
