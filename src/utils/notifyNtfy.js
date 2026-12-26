@@ -24,12 +24,17 @@ export async function notifyNtfy(db, event, clinicId) {
       ? data?.settings?.notifications?.ntfyTopic : data?.topic;
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(topic || ''))) return;
     const title = 'Clinic Zone';
-    const url = `https://ntfy.sh/${encodeURIComponent(topic)}?title=${encodeURIComponent(title)}&priority=high`;
-    await fetch(url, {
+    const response = await fetch('https://cliniczone-ntfy.ahmednaksh03.workers.dev/', {
       method: 'POST',
-      mode: 'no-cors',
-      body: String(messages[event]),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        topic: String(topic),
+        title,
+        message: String(messages[event]),
+        priority: 'high',
+      }),
     });
+    if (!response.ok) console.warn('ntfy delivery failed', response.status);
   } catch (error) {
     console.warn('ntfy delivery failed', error);
   }
