@@ -1,11 +1,12 @@
 ﻿import { Component, Suspense, useCallback, useEffect, useState } from 'react';
 import { lazyWithRetry, isChunkLoadError, recoverFromChunkLoadFailure } from './utils/chunkRecovery';
-import { BrowserRouter as Router, Routes, Route, Navigate, useParams, useSearchParams } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import ClinicNotFound from './components/ClinicNotFound';
 import LoadingScreen from './components/LoadingScreen';
 import { storageEngine } from './cloud-storage/storageEngine';
 import { applyPortalTheme } from './utils/portalTheme';
+import { resolveBrandedHostSlug } from './config/urls';
 import './index.css';
 
 // Route-level code splitting for instant Patient Portal first paint on mobile networks.
@@ -19,45 +20,25 @@ class ErrorBoundary extends Component {
     super(props);
     this.state = { hasError: false, error: null };
   }
-
   static getDerivedStateFromError(error) {
     return { hasError: true, error };
   }
-
   componentDidCatch(error, info) {
-    console.error('[PatientPortal ErrorBoundary]', error, info);
-
-    // Stale hashed chunk after a deploy: clear caches/SW and reload once.
-    if (isChunkLoadError(error)) {
-      void recoverFromChunkLoadFailure();
-    }
+    console.error('[PatientPortal App ErrorBoundary]', error, info);
   }
-
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-950" dir="rtl">
-          <div className="max-w-md w-full rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 p-8 text-center shadow-lg space-y-4">
-            <h2 className="text-xl font-bold text-gray-900 dark:text-white">حدث خطأ غير متوقع</h2>
-            <p className="text-sm text-gray-600 dark:text-gray-400">
-              تعذر عرض الصفحة في الوقت الحالي. يرجى إعادة المحاولة أو تحديث الصفحة.
-            </p>
-            <div className="flex items-center justify-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => this.setState({ hasError: false, error: null })}
-                className="px-5 py-2.5 rounded-xl bg-amber-500 text-white font-bold text-sm hover:bg-amber-600 transition-colors"
-              >
-                إعادة المحاولة
-              </button>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="px-5 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 font-semibold text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
-              >
-                تحديث الصفحة
-              </button>
-            </div>
+        <div className="min-h-screen flex items-center justify-center bg-gray-50 p-6" dir="rtl">
+          <div className="max-w-md w-full text-center p-8 rounded-2xl bg-white shadow-lg space-y-3">
+            <h2 className="text-xl font-bold text-gray-900">حدث خطأ غير متوقع</h2>
+            <p className="text-sm text-gray-500">يرجى إعادة تحميل الصفحة أو التواصل مع العيادة.</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold"
+            >
+              إعادة المحاولة
+            </button>
           </div>
         </div>
       );
@@ -66,21 +47,21 @@ class ErrorBoundary extends Component {
   }
 }
 
-function ConnectionTimeoutView({ message, onRetry }) {
+function ConnectionTimeoutView({ message = '', onRetry }) {
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-950" dir="rtl">
-      <div className="max-w-md w-full rounded-2xl bg-white dark:bg-gray-900 border border-amber-300/40 p-8 text-center shadow-lg space-y-4">
-        <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/15 text-amber-600 flex items-center justify-center text-2xl font-bold">
+    <div className="min-h-screen flex items-center justify-center bg-gray-50 p-6" dir="rtl">
+      <div className="max-w-md w-full text-center p-8 rounded-3xl bg-white shadow-lg border border-amber-200 space-y-4">
+        <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-2xl font-black">
           !
         </div>
-        <h2 className="text-xl font-bold text-gray-900 dark:text-white">الاتصال بطيء أو غير مستقر</h2>
-        <p className="text-sm text-gray-600 dark:text-gray-400">
-          {message || 'تعذر الاتصال بخادم العيادة في الوقت المحدد. تأكد من اتصالك بالإنترنت ثم حاول مجدداً.'}
+        <h2 className="text-xl font-bold text-gray-900">تعذر الاتصال ببيانات العيادة</h2>
+        <p className="text-sm text-gray-500 leading-relaxed">
+          {message || 'يبدو أن الاتصال بالإنترنت بطيء أو غير متصل حالياً. يرجى التحقق من اتصالك والمحاولة مرة أخرى.'}
         </p>
         <button
           type="button"
           onClick={onRetry}
-          className="px-6 py-2.5 rounded-xl bg-amber-500 text-white font-bold text-sm hover:bg-amber-600 transition-colors"
+          className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold transition"
         >
           إعادة المحاولة
         </button>
@@ -89,8 +70,11 @@ function ConnectionTimeoutView({ message, onRetry }) {
   );
 }
 
-function ClinicRoutes() {
-  const { slug } = useParams();
+function ClinicRoutes({ forcedSlug = '' }) {
+  const { slug: routeSlug } = useParams();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const slug = forcedSlug || routeSlug || String(searchParams.get('clinic') || searchParams.get('id') || '').trim();
   const [clinicValidated, setClinicValidated] = useState(false);
   const [validating, setValidating] = useState(true);
   const [timedOut, setTimedOut] = useState(false);
@@ -198,15 +182,20 @@ function ClinicRoutes() {
     return <ClinicNotFound slug={slug} />;
   }
 
+  // Base path for internal links: classic `/clinic/:slug`, branded `/:slug`, or branded host `/`
+  const isHostRoot = !!forcedSlug && !routeSlug;
+  const basePath = isHostRoot ? '' : `/${String(routeSlug || slug)}`;
+  const fallbackPath = isHostRoot ? '/' : `${basePath}`;
+
   return (
     <ErrorBoundary>
       <Suspense fallback={<LoadingScreen message="جارٍ تحميل بوابة العيادة..." />}>
         <AnimatePresence mode="wait">
           <Routes>
-            <Route index element={<PatientPortal clinicInfo={clinicInfo} />} />
-            <Route path="booking" element={<BookingPage clinicInfo={clinicInfo} />} />
-            <Route path="dashboard" element={<PatientDashboard clinicInfo={clinicInfo} />} />
-            <Route path="*" element={<Navigate to={`/clinic/${slug}`} replace />} />
+            <Route index element={<PatientPortal clinicInfo={clinicInfo} basePath={basePath} />} />
+            <Route path="booking" element={<BookingPage clinicInfo={clinicInfo} basePath={basePath} />} />
+            <Route path="dashboard" element={<PatientDashboard clinicInfo={clinicInfo} basePath={basePath} />} />
+            <Route path="*" element={<Navigate to={fallbackPath} replace />} />
           </Routes>
         </AnimatePresence>
       </Suspense>
@@ -234,7 +223,7 @@ function NoClinicSelected() {
           يرجى الدخول عبر رابط العيادة المخصص الذي أرسله لك الطبيب لحجز موعدك أو متابعة ملفك الطبي.
         </p>
         <div className="pt-2 text-xs text-gray-400 font-mono" dir="ltr">
-          /clinic/&lt;clinic-slug&gt;
+          /clinic/&lt;clinic-slug&gt; • https://book.cliniczone-eg.com/&lt;clinic-slug&gt;
         </div>
       </div>
     </div>
@@ -242,14 +231,28 @@ function NoClinicSelected() {
 }
 
 function App() {
+  const hostSlug = resolveBrandedHostSlug(
+    typeof window !== 'undefined' ? window.location.hostname : '',
+    typeof window !== 'undefined' ? window.location.pathname : ''
+  );
+  const isBrandedHost = !!hostSlug;
+
   return (
     <ErrorBoundary>
       <Router>
         <div className="min-h-screen transition-colors duration-300">
-          <Routes>
-            <Route path="/clinic/:slug/*" element={<ClinicRoutes />} />
-            <Route path="*" element={<NoClinicSelected />} />
-          </Routes>
+          {isBrandedHost ? (
+            <Routes>
+              <Route path="/*" element={<ClinicRoutes forcedSlug={hostSlug} />} />
+            </Routes>
+          ) : (
+            <Routes>
+              <Route path="/clinic/:slug/*" element={<ClinicRoutes />} />
+              {/* Branded clinic link: https://book.cliniczone-eg.com/alroz */}
+              <Route path="/:slug/*" element={<ClinicRoutes />} />
+              <Route path="*" element={<NoClinicSelected />} />
+            </Routes>
+          )}
         </div>
       </Router>
     </ErrorBoundary>

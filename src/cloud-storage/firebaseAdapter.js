@@ -18,6 +18,7 @@ import {
   onSnapshot,
   writeBatch,
   serverTimestamp,
+  increment,
 } from 'firebase/firestore';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
@@ -177,6 +178,8 @@ export const COLLECTIONS = {
   ADDONS: 'addons',
   ADDON_REQUESTS: 'addonRequests',
   ADDON_ACTIVATIONS: 'addonActivations',
+  STANDALONE_ADDONS: 'standaloneAddons',
+  FEATURED_CLINIC_STATS: 'featuredClinicStats',
   TRANSACTIONS: 'transactions',
   PAYMENTS: 'payments',
   INVOICES: 'invoices',
@@ -339,6 +342,35 @@ export const onDocumentSnapshot = (collectionName, docId, callback) => {
     console.error(`Error listening to document ${collectionName}/${docId}:`, error);
     callback(null);
   });
+};
+
+// Featured clinics (standalone paid add-on) public listeners & click counter
+export const featuredClinicStatsApi = {
+  COLLECTION: COLLECTIONS.FEATURED_CLINIC_STATS,
+  onSnapshot: (callback) => onCollectionSnapshot(COLLECTIONS.FEATURED_CLINIC_STATS, callback),
+  recordClick: async (clinicId, activationId = '') => {
+    const firestore = getFirestoreInstance();
+    const ref = doc(firestore, COLLECTIONS.FEATURED_CLINIC_STATS, String(clinicId));
+    try {
+      await updateDocument(COLLECTIONS.FEATURED_CLINIC_STATS, String(clinicId), {
+        clinicId: String(clinicId),
+        clicks: increment(1),
+        lastClickAt: serverTimestamp(),
+        activationId: activationId || '',
+      });
+    } catch {
+      try {
+        await setDocument(COLLECTIONS.FEATURED_CLINIC_STATS, String(clinicId), {
+          clinicId: String(clinicId),
+          clicks: 1,
+          lastClickAt: serverTimestamp(),
+          activationId: activationId || '',
+        });
+      } catch (e) {
+        console.warn('[featuredClinicStats] Could not record click:', e?.message || e);
+      }
+    }
+  },
 };
 
 // Listen to a collection with optional query constraints

@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
 import { storageEngine } from '../cloud-storage/storageEngine';
+import {
+  COLLECTIONS,
+  onCollectionSnapshot,
+  featuredClinicStatsApi,
+} from '../cloud-storage/firebaseAdapter';
+import FeaturedClinicsSection from '../components/FeaturedClinicsSection';
 import { applyPortalTheme } from '../utils/portalTheme';
 import { formatWhatsAppUrl, formatSocialHandle, ensureExternalUrl } from '../utils/whatsapp';
 import InteractiveLightbox from '../components/InteractiveLightbox';
@@ -143,8 +149,12 @@ function normalizeGallery(config) {
   return Array.from(new Set(merged)).slice(0, 12);
 }
 
-export default function PatientPortal({ clinicInfo }) {
+export default function PatientPortal({ clinicInfo, basePath = '' }) {
   const navigate = useNavigate();
+  const clinicBasePath = basePath || `/clinic/${clinicInfo?.slug || ''}`;
+  const [featuredClinics, setFeaturedClinics] = useState([]);
+  const [featuredActivations, setFeaturedActivations] = useState([]);
+  const [featuredStats, setFeaturedStats] = useState([]);
   const [config, setConfig] = useState(null);
   const [reviews, setReviews] = useState([]);
   const [loadingReviews, setLoadingReviews] = useState(true);
@@ -168,6 +178,19 @@ export default function PatientPortal({ clinicInfo }) {
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  // «عيادات مميزة وشريكة على كلينيك زون» — live from Firestore standalone add-on activations
+  useEffect(() => {
+    const unsubs = [];
+    try {
+      unsubs.push(onCollectionSnapshot(COLLECTIONS.CLINICS, (docs) => setFeaturedClinics(docs || [])));
+      unsubs.push(onCollectionSnapshot(COLLECTIONS.ADDON_ACTIVATIONS, (docs) => setFeaturedActivations(docs || [])));
+      unsubs.push(featuredClinicStatsApi.onSnapshot((docs) => setFeaturedStats(docs || [])));
+    } catch (e) {
+      console.warn('[PatientPortal] Featured clinics listener unavailable:', e?.message || e);
+    }
+    return () => unsubs.forEach(fn => { try { fn?.(); } catch {} });
   }, []);
 
   useEffect(() => {
@@ -369,7 +392,7 @@ export default function PatientPortal({ clinicInfo }) {
 
   const handleBookService = (serviceId = '') => {
     const qs = serviceId ? `?service=${encodeURIComponent(serviceId)}` : '';
-    navigate(`/clinic/${clinicInfo.slug}/booking${qs}`);
+    navigate(`${clinicBasePath}/booking${qs}`);
   };
 
   const whatsappLink = whatsapp ? formatWhatsAppUrl(whatsapp) : '';
@@ -426,7 +449,7 @@ export default function PatientPortal({ clinicInfo }) {
 
           <div className="flex items-center gap-2">
             <Link
-              to={`/clinic/${clinicInfo.slug}/dashboard`}
+              to={`${clinicBasePath}/dashboard`}
               className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold border transition-all hover:opacity-90"
               style={{ backgroundColor: 'var(--portal-surface)', color: 'var(--portal-primary)', borderColor: 'var(--portal-border)' }}
             >
@@ -481,7 +504,7 @@ export default function PatientPortal({ clinicInfo }) {
                   </button>
                 ))}
                 <Link
-                  to={`/clinic/${clinicInfo.slug}/dashboard`}
+                  to={`${clinicBasePath}/dashboard`}
                   onClick={() => setMobileMenuOpen(false)}
                   className="px-3 py-2.5 rounded-xl border text-right font-semibold"
                   style={{ backgroundColor: 'var(--portal-soft)', borderColor: 'var(--portal-border)', color: 'var(--portal-primary)' }}
@@ -590,7 +613,7 @@ export default function PatientPortal({ clinicInfo }) {
                   {bookingEnabled ? (config?.heroPrimaryCTA || config?.hero?.ctaText || 'احجز موعدك الآن') : 'الحجز مغلق مؤقتًا'}
                 </button>
                 <Link
-                  to={`/clinic/${clinicInfo.slug}/dashboard`}
+                  to={`${clinicBasePath}/dashboard`}
                   className="inline-flex items-center gap-2 px-5 py-3.5 rounded-2xl text-base font-semibold border transition-all hover:opacity-90"
                   style={{ backgroundColor: 'var(--portal-surface)', color: 'var(--portal-text)', borderColor: 'var(--portal-border)' }}
                 >
@@ -1205,6 +1228,17 @@ export default function PatientPortal({ clinicInfo }) {
         </section>
       )}
 
+      {/* «عيادات مميزة وشريكة على كلينيك زون» — auto-listed active advertised clinics */}
+      <FeaturedClinicsSection
+        clinics={featuredClinics}
+        activations={featuredActivations}
+        stats={featuredStats}
+        variant="light"
+        onRecordClick={(cid, activationId) =>
+          featuredClinicStatsApi.recordClick(cid, activationId).catch(() => {})
+        }
+      />
+
       {/* White-Label Footer */}
       <footer className="border-t" style={{ backgroundColor: 'var(--portal-surface)', borderColor: 'var(--portal-border)' }}>
         <div className="max-w-6xl mx-auto px-4 py-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
@@ -1217,7 +1251,7 @@ export default function PatientPortal({ clinicInfo }) {
           </div>
           <div className="flex gap-2.5">
             <Link
-              to={`/clinic/${clinicInfo.slug}/dashboard`}
+              to={`${clinicBasePath}/dashboard`}
               className="px-4 py-2.5 rounded-xl text-sm font-semibold border"
               style={{ backgroundColor: 'var(--portal-bg)', color: 'var(--portal-primary)', borderColor: 'var(--portal-border)' }}
             >
