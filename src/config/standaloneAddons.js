@@ -1,15 +1,36 @@
 /**
- * Independent (standalone) paid add-ons available to every clinic regardless of plan.
- * Firestore collections:
- *   - `standaloneAddons`: catalog with editable monthly/annual pricing (super admin)
- *   - `addonActivations`: per-clinic activation with cycle, expiry and featured status
+ * Unified paid add-ons catalog for the entire Clinic Zone platform.
+ * Single Firestore source of truth: `addons` (managed only in super admin «الإضافات»).
+ *   - `addons`: catalog with editable name, description, monthly/annual price,
+ *               sales-rep commission % and enabled status
+ *   - `addonRequests`: add-on requests from clinics and the sales-rep registration form
+ *   - `addonActivations`: per-clinic activation with cycle, expiry, branded slug
  *   - `featuredClinicStats`: ad click/visit counters keyed by clinicId
+ *
+ * Seeding happens at most once globally (guarded by `systemSettings/addonsCatalogSeededV3`).
+ * Deleted catalog documents are NEVER re-created automatically.
  */
 
-export const STANDALONE_ADDONS_COLLECTION = 'standaloneAddons';
+export const STANDALONE_ADDONS_COLLECTION = 'addons';
 export const FEATURED_CLINIC_STATS_COLLECTION = 'featuredClinicStats';
+export const SOCIAL_ADDON_ID = 'social';
 export const BRANDED_LINK_ADDON_ID = 'brandedLink';
 export const FEATURED_CLINIC_ADDON_ID = 'featuredClinic';
+export const CATALOG_SEED_MARKER_DOC = 'addonsCatalogSeededV3';
+
+// Legacy seeded catalog documents removed in the unified catalog migration.
+export const LEGACY_ADDON_IDS = [
+  'mobileApp', 'whatsappBot', 'smartBooking', 'medicalCloud', 'multiBranch',
+  'mobile', 'whatsapp', 'qr', 'cloud', 'building',
+];
+
+export const LEGACY_ADDON_TITLES = [
+  'تطبيق الجوال للطبيب والسكرتارية',
+  'بوت واتساب الآلي وقياس رضا المرضى',
+  'نظام الحجز الذكي وإدارة طابور الانتظار',
+  'السحابة الطبية للأشعة والتحاليل',
+  'إدارة الفروع وتعدد الأطباء',
+];
 
 export const ADDON_CYCLES = [
   { key: 'monthly', label: 'شهري', shortLabel: 'شهري', durationDays: 30, priceField: 'monthlyPrice' },
@@ -19,6 +40,28 @@ export const ADDON_CYCLES = [
 export const CYCLE_AR_LABELS = { monthly: 'شهري', annual: 'سنوي' };
 
 export const DEFAULT_STANDALONE_ADDONS = [
+  {
+    id: SOCIAL_ADDON_ID,
+    key: SOCIAL_ADDON_ID,
+    name: 'إدارة وسائل التواصل الاجتماعي',
+    shortDesc: 'إدارة حسابات العيادة على منصات التواصل ونشر المحتوى ومتابعة التفاعل.',
+    description: 'خدمة متكاملة لإدارة حسابات العيادة على إنستجرام وفيسبوك وواتساب، تشمل جدولة المنشورات والرد على الاستفسارات وتحليل التفاعل لزيادة حجوزات المرضى.',
+    monthlyPrice: 200,
+    annualPrice: 1800,
+    commissionPercent: 20,
+    enabled: true,
+    visible: true,
+    standalone: true,
+    icon: 'social',
+    code: 'CZ-SOC',
+    features: [
+      'إدارة حسابات إنستجرام وفيسبوك',
+      'جدولة المنشورات والمحتوى الطبي',
+      'الرد على استفسارات المرضى',
+      'تقارير التفاعل والحجوزات',
+    ],
+    order: 1,
+  },
   {
     id: BRANDED_LINK_ADDON_ID,
     key: BRANDED_LINK_ADDON_ID,
@@ -40,12 +83,12 @@ export const DEFAULT_STANDALONE_ADDONS = [
       'روابط إنستجرام / فيسبوك / واتساب',
       'زر حجز مباشر لصفحة العيادة',
     ],
-    order: 1,
+    order: 2,
   },
   {
     id: FEATURED_CLINIC_ADDON_ID,
     key: FEATURED_CLINIC_ADDON_ID,
-    name: 'الظهور الإعلاني كعيادة مميزة على كلينيك زون',
+    name: 'الظهور الإعلاني كعيادة مميزة على كلينيك زون (Featured Clinic)',
     shortDesc: 'شارة «عيادة مميزة» وظهور بارز في الصفحة الرئيسية وبوابة المريض مع عدّاد زيارات.',
     description: 'أبرز عيادتك أمام آلاف المرضى في الصفحة الرئيسية وبوابة المريض ضمن قسم «عيادات مميزة وشريكة على كلينيك زون» مع شارة إعلان نشط وعدّاد لعدد النقرات والزيارات.',
     monthlyPrice: 300,
@@ -63,7 +106,7 @@ export const DEFAULT_STANDALONE_ADDONS = [
       'زر «احجز موعدك الآن» مباشر لصفحة الحجز',
       'عدّاد عدد النقرات والزيارات لكل عيادة',
     ],
-    order: 2,
+    order: 3,
   },
 ];
 
@@ -80,26 +123,30 @@ export const getStandaloneAddonPrice = (addon, cycle = 'monthly') => {
 export const getStandaloneAddonById = (list, id) =>
   (Array.isArray(list) ? list : []).find(a => String(a?.id || a?.key) === String(id)) || null;
 
+/** Normalize catalog docs exactly as stored — never re-inject deleted defaults. */
 export const normalizeStandaloneAddons = (list) => {
-  const source = Array.isArray(list) && list.length ? list : DEFAULT_STANDALONE_ADDONS;
-  const byId = new Map(source.map(a => [String(a?.id || a?.key), a]));
-  return DEFAULT_STANDALONE_ADDONS.map(def => {
-    const live = byId.get(def.id) || {};
+  if (!Array.isArray(list)) return [];
+  return list.filter(a => a && !a.deleted).map((a, idx) => {
+    const def = DEFAULT_STANDALONE_ADDONS.find(d => d.id === String(a.id || a.key));
+    const monthlyPrice = getStandaloneAddonPrice(a, 'monthly');
+    const annualPrice = getStandaloneAddonPrice(a, 'annual');
     return {
       ...def,
-      ...live,
-      id: def.id,
-      key: def.id,
-      name: live.name || def.name,
-      shortDesc: live.shortDesc || def.shortDesc,
-      description: live.description || def.description,
-      monthlyPrice: getStandaloneAddonPrice({ ...def, ...live }, 'monthly'),
-      annualPrice: getStandaloneAddonPrice({ ...def, ...live }, 'annual'),
-      commissionPercent: Number(live.commissionPercent ?? def.commissionPercent) || 0,
-      enabled: live.enabled !== false,
-      visible: live.visible !== false,
+      ...a,
+      id: String(a.id || a.key || def?.id || `addon_${idx}`),
+      key: String(a.id || a.key || def?.id || `addon_${idx}`),
+      name: String(a.name || a.title || def?.name || a.id || ''),
+      shortDesc: a.shortDesc || a.description || def?.shortDesc || '',
+      description: a.description || a.shortDesc || def?.description || '',
+      monthlyPrice,
+      annualPrice,
+      commissionPercent: Number(a.commissionPercent ?? def?.commissionPercent ?? 20) || 0,
+      enabled: a.enabled !== false,
+      visible: (a.visible !== false) && (a.enabled !== false),
+      order: Number(a.order ?? def?.order ?? idx + 1),
+      standalone: a.standalone !== false,
     };
-  });
+  }).sort((a, b) => a.order - b.order);
 };
 
 export const getActivationExpiryMs = (activation) => {
@@ -117,7 +164,7 @@ export const getActivationExpiryMs = (activation) => {
 
 export const isAddonActivationActive = (activation, now = Date.now()) => {
   if (!activation || activation.active === false || activation.status === 'expired') return false;
-  if (activation.status && activation.status !== 'active' && activation.status !== 'pending') return false;
+  if (activation.status && activation.status !== 'active') return false;
   const expiry = getActivationExpiryMs(activation);
   return !expiry || expiry > now;
 };
